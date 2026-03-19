@@ -406,7 +406,7 @@ impl Puzzle {
 
         let seen_empties = seen
             .iter()
-            .filter(|idx| self.at(**idx) != Cell::Empty)
+            .filter(|idx| self.at(**idx) == Cell::Empty)
             .collect::<Vec<_>>();
 
         if seen_empties.len() == 1 {
