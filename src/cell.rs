@@ -1,6 +1,6 @@
-use std::{
+use std::
     fmt::{self}
-};
+;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Cell {

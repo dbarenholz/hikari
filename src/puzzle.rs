@@ -14,8 +14,8 @@ pub struct Puzzle {
     pub(crate) height: usize,
     /// The cells of the puzzle grid, stored in row-major order.
     pub(crate) cells: Vec<Cell>, // mut
-    /// A history of the puzzle states, used for backtracking.
-    pub(crate) history: Vec<Vec<Cell>>, // mut
+    /// A history of guesses: idx_changed, cells before change. Used for undoing guesses.
+    pub(crate) history: Vec<(usize, Vec<Cell>)>, // mut
     /// A precomputed map that stores, for each empty cell, the set of cells it can see by shooting a ray orthogonally until a non-empty cell is hit.
     pub(crate) rays: Vec<Option<Vec<usize>>>, // immutable
     /// A precomputed map that stores, for each cell, the set of its orthogonal in-bounds neighbours (regardless of cell type).
@@ -126,7 +126,6 @@ impl Puzzle {
         width: usize,
         height: usize,
     ) -> (Vec<Option<Vec<usize>>>, Vec<Vec<usize>>) {
-        // eprintln!("Precomputing sees map and clue neighbours map...");
         let mut rays = Vec::with_capacity(cells.len());
         let mut orthos = Vec::with_capacity(cells.len());
 
@@ -149,515 +148,6 @@ impl Puzzle {
         (rays, orthos)
     }
 
-    /// Convert a 2D index to a linear 1D index.
-    fn to_vec_idx(&self, col: usize, row: usize) -> usize {
-        row * self.width + col
-    }
-    fn from_vec_idx(&self, vec_idx: usize) -> (usize, usize) {
-        (vec_idx / self.width, vec_idx % self.width)
-    }
-
-    /// Tries to mark a particular cell as DontPlace, verifying it is allowed.
-    ///
-    /// If modification is not allowed, returns Err(reason).
-    /// If modification is allowed, returns Ok(true) if a change was made, otherwise Ok(false).
-    fn try_mark_dont_place<'a>(
-        &mut self,
-        vec_idxs: impl Iterator<Item = &'a usize>,
-    ) -> Result<bool, String> {
-        let mut changes = false;
-        for vec_idx in vec_idxs {
-            let cell = self.at(*vec_idx);
-            match cell {
-                Cell::Empty => {
-                    self.set(*vec_idx, Cell::DontPlace);
-                    changes = true;
-                }
-                Cell::DontPlace | Cell::Lit => {
-                    // do nothing, but don't error
-                }
-                _ => {
-                    return Err(format!(
-                        "Cell {:?}={:?} cannot be marked as DontPlace",
-                        self.from_vec_idx(*vec_idx),
-                        cell
-                    ));
-                }
-            }
-        }
-
-        // Not yet returned, so no changes were made, but still valid
-        Ok(changes)
-    }
-
-    /// Tries to mark a particular cell as Light, verifying it is allowed.
-    ///
-    /// If modification is not allowed, returns Err(reason).
-    /// If modification is allowed, returns Ok(true) if a change was made, otherwise Ok(false).
-    ///
-    /// By placing a Light, we set the cells it can see as Lit.
-    fn try_mark_light<'a>(
-        &mut self,
-        vec_idxs: impl Iterator<Item = &'a usize>,
-    ) -> Result<bool, String> {
-        let mut changes = false;
-
-        for vec_idx in vec_idxs {
-            let seen = self.rays[*vec_idx]
-                .as_ref()
-                .expect("empty cell should have precomputed sees map");
-
-            // TODO: can I avoid clone here?
-            let orthos = &self.orthos[*vec_idx].clone();
-
-            let can_place = seen
-                .iter()
-                .all(|cell_idx| self.at(*cell_idx) != Cell::Light);
-
-            if !can_place {
-                return Err(format!(
-                    "cell {:?} cannot be marked as Light: it sees another light",
-                    self.from_vec_idx(*vec_idx),
-                ));
-            }
-
-            let cell = self.at(*vec_idx);
-
-            match cell {
-                Cell::Empty => {
-                    // mark everything that the cell sees as Lit
-                    // TODO: can I avoid clone here?
-                    let mark_as_lit = seen.clone();
-                    match self.try_mark_lit(mark_as_lit.iter()) {
-                        Err(err) => {
-                            let (row, col) = self.from_vec_idx(*vec_idx);
-                            return Err(format!(
-                                "marking cell ({}, {}) as Light causes error: {}",
-                                row, col, err
-                            ));
-                        }
-                        // mark changes, but irrelevant since already done below and thus we have changes
-                        Ok(_) => {}
-                    }
-                    // mark itself as Light
-                    self.set(*vec_idx, Cell::Light);
-                    // handle clue changes by placing a Light
-                    for neigh in orthos {
-                        let cell = self.at(*neigh);
-                        let can_decrement =
-                            matches!(cell, Cell::Clue1 | Cell::Clue2 | Cell::Clue3 | Cell::Clue4);
-                        if can_decrement {
-                            match self.try_decrement_clue(neigh) {
-                                Ok(()) => {}
-                                Err(err) => {
-                                    let (row, col) = self.from_vec_idx(*neigh);
-                                    return Err(format!(
-                                        "marking cell ({}, {}) as Light causes error when decrementing clue at ({}, {})={:?}: {}",
-                                        row, col, row, col, cell, err
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    changes = true;
-                }
-                Cell::Light => {
-                    // do nothing, but don't error
-                }
-                _ => {
-                    let (row, col) = self.from_vec_idx(*vec_idx);
-                    return Err(format!(
-                        "cell ({}, {})={:?} cannot be marked as Light",
-                        row, col, cell
-                    ));
-                }
-            }
-        }
-
-        // Not yet returned, so no changes were made, but still valid
-        Ok(changes)
-    }
-
-    /// Tries to mark a particular cell as Lit, verifying it is allowed.
-    /// If modification is not allowed, returns Err(reason).
-    /// If modification is allowed, returns Ok(true) if a change was made, otherwise Ok(false).
-    fn try_mark_lit<'a>(
-        &mut self,
-        vec_idxs: impl Iterator<Item = &'a usize>,
-    ) -> Result<bool, String> {
-        let mut changes = false;
-        for vec_idx in vec_idxs {
-            let cell = self.at(*vec_idx);
-            match cell {
-                Cell::Empty | Cell::DontPlace => {
-                    self.set(*vec_idx, Cell::Lit);
-                    changes = true;
-                }
-                Cell::Lit => {
-                    // do nothing, but don't error
-                }
-                _ => {
-                    return Err(format!(
-                        "cell {:?}={:?} cannot be marked as Lit",
-                        self.from_vec_idx(*vec_idx),
-                        cell
-                    ));
-                }
-            }
-        }
-
-        // Not yet returned, so no changes were made, but still valid
-        Ok(changes)
-    }
-
-    /// Tries to decrement a single clue cell, verifying it is allowed.
-    /// If modification is not allowed, returns Err(reason).
-    /// If modification is allowed, returns Ok(()).
-    fn try_decrement_clue<'a>(&mut self, vec_idx: &usize) -> Result<(), String> {
-        let cell = self.at(*vec_idx);
-
-        match cell.decrement() {
-            Ok(new_cell) => {
-                self.set(*vec_idx, new_cell);
-                Ok(())
-            }
-            Err(err) => Err(format!(
-                "cell {:?}={:?} cannot be decremented: {}",
-                self.from_vec_idx(*vec_idx),
-                cell,
-                err
-            )),
-        }
-    }
-
-    fn handle_clue0(&mut self, vec_idx: usize) -> Result<bool, String> {
-        let orthos = &self.orthos[vec_idx];
-        let empty_orthos = orthos
-            .iter()
-            .filter(|idx| matches!(self.at(**idx), Cell::Empty | Cell::DontPlace))
-            .cloned() // TODO: can I avoid this clone?
-            .collect::<Vec<_>>();
-
-        match self.try_mark_dont_place(empty_orthos.iter()) {
-            Ok(res) => Ok(res),
-            Err(err) => Err(err),
-        }
-    }
-
-    fn handle_clue3(&mut self, vec_idx: usize) -> Result<bool, String> {
-        let mut changes = false;
-        // first the generic one
-        match self.handle_clue_eq_neighs(vec_idx, 3) {
-            Ok(res) => changes = changes | res,
-            Err(err) => return Err(err),
-        }
-
-        // then diagonals
-        let diags = Puzzle::get_diags(vec_idx, self.width, self.height)
-            .into_iter()
-            .filter(|i| matches!(self.at(*i), Cell::Empty | Cell::DontPlace))
-            .collect::<Vec<_>>();
-        match self.try_mark_dont_place(diags.iter()) {
-            Ok(res) => changes = changes | res,
-            Err(err) => return Err(err),
-        }
-
-        Ok(changes)
-    }
-
-    fn handle_clue_eq_neighs(&mut self, vec_idx: usize, n: usize) -> Result<bool, String> {
-        let orthos = &self.orthos[vec_idx];
-        let empty_orthos = orthos
-            .iter()
-            .filter(|idx| matches!(self.at(**idx), Cell::Empty | Cell::DontPlace))
-            .cloned() // TODO: can I avoid this clone?
-            .collect::<Vec<_>>();
-
-        if empty_orthos.len() != n {
-            return Ok(false);
-        }
-
-        match self.try_mark_light(empty_orthos.iter()) {
-            Ok(res) => Ok(res),
-            Err(err) => Err(err),
-        }
-    }
-
-    fn handle_empty(&mut self, vec_idx: usize) -> Result<bool, String> {
-        let seen = self.rays[vec_idx]
-            .as_ref()
-            .expect("Empty cell should have precomputed sees map");
-
-        let cannot_see_empty = seen.iter().all(|idx| self.at(*idx) != Cell::Empty);
-        if cannot_see_empty {
-            match self.try_mark_light([vec_idx].iter()) {
-                Ok(res) => return Ok(res),
-                Err(err) => return Err(err),
-            }
-        }
-
-        Ok(false)
-    }
-
-    fn handle_dont_place(&mut self, vec_idx: usize) -> Result<bool, String> {
-        let seen = self.rays[vec_idx]
-            .as_ref()
-            .expect("Empty cell should have precomputed sees map");
-
-        let seen_empties = seen
-            .iter()
-            .filter(|idx| self.at(**idx) == Cell::Empty)
-            .collect::<Vec<_>>();
-
-        if seen_empties.len() == 1 {
-            let the_idx = *seen_empties[0];
-            match self.try_mark_light([the_idx].iter()) {
-                Ok(res) => return Ok(res),
-                Err(err) => return Err(err),
-            }
-        }
-
-        Ok(false)
-    }
-
-    // fn handle_clue(&mut self, vec_idx: usize, n: usize) -> Result<bool, String> {
-    //     let mut changed = false;
-    //     eprintln!("at init, changed = {:?}", &changed);
-
-    //     let neighs = self
-    //         .orthos
-    //         .get(vec_idx)
-    //         .expect("clue neighbours map should have entry for clue cell")
-    //         .clone();
-
-    //     let empty_neighs = neighs
-    //         .into_iter()
-    //         .filter(|idx| {
-    //             let cell = self.at(*idx);
-    //             cell == Cell::Empty || cell == Cell::DontPlace
-    //         })
-    //         .collect::<Vec<_>>();
-
-    //     eprint!("\tneighs: {{");
-    //     for neigh in &neighs {
-    //         eprint!(" {}={:?} ", neigh, self.at(*neigh));
-    //     }
-    //     eprint!("}}");
-
-    //     eprintln!("; changed = {:?}", changed);
-    //     // For Clue3 we need to mark diagonals as DontPlace regardless
-    //     if n == 3 {
-    //         let diags = self.get_diags_by(vec_idx, |i| {
-    //             matches!(self.at(i), Cell::Empty | Cell::DontPlace)
-    //         });
-    //         match self.try_mark(diags, Cell::DontPlace) {
-    //             Ok(res) => changed = Self::update_changed(changed, res),
-    //             Err(err) => return Err(err),
-    //         }
-    //     }
-
-    //     if empty_neighs.len() != n {
-    //         eprintln!("\t-> should not change, changes = {:?}", &changed);
-    //         return Ok(changed);
-    //     }
-
-    //     // clue cell has precisely n neighbours that must be lights.
-
-    //     // Mark all neighbours as Light
-    //     // eprintln!("\tneighs -> Light");
-    //     match self.try_mark(empty_neighs, Cell::Light) {
-    //         Ok(res) => changed = Self::update_changed(changed, res),
-    //         Err(err) => return Err(err),
-    //     }
-
-    //     // Decrease itself
-    //     // eprintln!("\tclue itself -> Clue0");
-    //     match self.try_mark(vec![vec_idx], Cell::Clue0) {
-    //         Ok(res) => changed = Self::update_changed(changed, res),
-    //         Err(err) => return Err(err),
-    //     }
-
-    //     // eprintln!("\tseen -> Lit");
-    //     // Set seen lights as lit
-    //     let lights_see_these = empty_neighs
-    //         .into_iter()
-    //         .flat_map(|vec_idx| {
-    //             let light_sees = self
-    //                 .rays
-    //                 .get(vec_idx)
-    //                 .expect("Light cell should have precomputed sees map")
-    //                 .clone();
-    //             light_sees
-    //         })
-    //         .filter(|lst| self.at(lst) == Cell::Empty || self.at(lst) == Cell::DontPlace)
-    //         .collect::<Vec<_>>()
-    //         .clone();
-    //     match self.try_mark(lights_see_these, Cell::Lit) {
-    //         Ok(res) => changed = Self::update_changed(changed, res),
-    //         Err(err) => return Err(err),
-    //     }
-
-    //     eprint!("\tafter lights are placed: {{");
-    //     for neigh in &neighs {
-    //         eprint!(" {}={:?} ", neigh, self.at(*neigh));
-    //     }
-    //     eprintln!("}}");
-
-    //     for light in &neighs {
-    //         let light_neighs = self
-    //             .orthos
-    //             .get(light)
-    //             .expect("Light cell should have precomputed neighbours map")
-    //             .clone();
-    //         eprint!("\t {} neighs with {{", light);
-    //         for neigh in &light_neighs {
-    //             eprint!(" {}={:?} ", neigh, self.at(*neigh));
-    //         }
-    //         eprintln!("}}");
-    //     }
-
-    //     // Decrease other clues neighbouring the lights
-    //     let other_clues = empty_neighs
-    //         .iter()
-    //         .flat_map(|idx| {
-    //             let neighs_of_neigh = self
-    //                 .orthos
-    //                 .get(&idx)
-    //                 .expect("clue neighbours map should have entry for clue cell")
-    //                 .clone();
-    //             eprint!("\t\tneighs of {}: {{", idx);
-    //             for neigh in &neighs_of_neigh {
-    //                 eprint!(" {}={:?} ", neigh, self.at(*neigh));
-    //             }
-    //             eprintln!("}}");
-    //             neighs_of_neigh
-    //         })
-    //         .filter(|idx| {
-    //             matches!(
-    //                 self.at(*idx),
-    //                 Cell::Clue1 | Cell::Clue2 | Cell::Clue3 | Cell::Clue4
-    //             )
-    //         })
-    //         .collect::<Vec<_>>()
-    //         .clone();
-    //     eprint!("\tDecrement: {{");
-    //     for idx in &other_clues {
-    //         eprint!(" {}={:?} ", idx, self.at(*idx));
-    //     }
-    //     eprintln!("}}");
-    //     match self.try_decrement_clue(&other_clues) {
-    //         Ok(()) => changed = Self::update_changed(changed, ChangesFound::Yes),
-    //         Err(err) => return Err(err),
-    //     }
-
-    //     Ok(changed)
-    // }
-
-    fn solve_knowns_once(&mut self) -> Result<bool, String> {
-        let mut changed = false;
-
-        for vec_idx in 0..self.cells.len() {
-            let cell = self.at(vec_idx);
-
-            eprintln!("{:?} == {:?}", self.from_vec_idx(vec_idx), cell);
-            match cell {
-                // A clue 0 cell means that its orthogonal neighbours cannot be lights.
-                Cell::Clue0 => match self.handle_clue0(vec_idx) {
-                    Ok(res) => {
-                        changed = changed | res;
-                        if res {
-                            eprintln!("changed!\n{}", self);
-                        }
-                    }
-                    Err(err) => return Err(err),
-                },
-
-                Cell::Clue3 => match self.handle_clue3(vec_idx) {
-                    Ok(res) => {
-                        changed = changed | res;
-                        if res {
-                            eprintln!("changed!\n{}", self);
-                        }
-                    }
-                    Err(err) => return Err(err),
-                },
-
-                Cell::Clue1 | Cell::Clue2 | Cell::Clue4 => {
-                    let n = cell
-                        .clue_value()
-                        .expect("cell is guaranteed to be a clue cell with value > 0");
-                    match self.handle_clue_eq_neighs(vec_idx, n) {
-                        Ok(res) => {
-                            changed = changed | res;
-                            if res {
-                                eprintln!("changed!\n{}", self);
-                            }
-                        }
-                        Err(err) => return Err(err),
-                    }
-                }
-
-                Cell::DontPlace => match self.handle_dont_place(vec_idx) {
-                    Ok(res) => {
-                        changed = changed | res;
-                        if res {
-                            eprintln!("changed!\n{}", self);
-                        }
-                    }
-                    Err(err) => return Err(err),
-                },
-
-                Cell::Empty => match self.handle_empty(vec_idx) {
-                    Ok(res) => {
-                        changed = changed | res;
-                        if res {
-                            eprintln!("changed!\n{}", self);
-                        }
-                    }
-                    Err(err) => return Err(err),
-                },
-                _ => {}
-            }
-        }
-
-        Ok(changed)
-    }
-
-    pub fn solve(&mut self) -> Result<Puzzle, String> {
-        eprintln!("Before solve: \n{}", self);
-        match self.solve_knowns() {
-            Ok(iterations) => {
-                eprintln!("Finished solving knowns after {} iterations", iterations);
-                Ok(self.clone())
-            }
-            Err(err) => Err(format!("Error while solving knowns: {}", err)),
-        }
-    }
-
-    fn at(&self, vec_idx: usize) -> Cell {
-        self.cells[vec_idx]
-    }
-
-    fn set(&mut self, vec_idx: usize, cell: Cell) {
-        self.cells[vec_idx] = cell;
-    }
-
-    // TODO: implement these by guessing as "place light next to unsatisfied clue cell with most empty orthos"
-    fn guess(&mut self) {
-        self.history.push(self.cells.clone());
-        todo!()
-    }
-    fn undo_guess(&mut self) -> bool {
-        match self.history.pop() {
-            Some(previous) => {
-                self.cells = previous;
-                true
-            }
-            None => false,
-        }
-    }
-
-    // TODO: test this
     fn get_diags(vec_idx: usize, width: usize, height: usize) -> Vec<usize> {
         let mut diags = Vec::new();
         let (row, col) = (vec_idx / width, vec_idx % width);
@@ -678,7 +168,6 @@ impl Puzzle {
         diags
     }
 
-    // TODO: test this
     fn get_orthos(vec_idx: usize, width: usize, height: usize) -> Vec<usize> {
         let mut orthos = Vec::new();
         let (row, col) = (vec_idx / width, vec_idx % width);
@@ -699,7 +188,6 @@ impl Puzzle {
         orthos
     }
 
-    // TODO: test this
     fn sees_to(cells: &[Cell], width: usize, height: usize, vec_idx: usize) -> Vec<usize> {
         let mut sees = Vec::new();
         let (row, col) = (vec_idx / width, vec_idx % width);
@@ -743,202 +231,786 @@ impl Puzzle {
         sees
     }
 
-    fn solve_knowns(&mut self) -> Result<usize, String> {
+    /// Convert a 2D index to a linear 1D index.
+    fn to_vec_idx(&self, col: usize, row: usize) -> usize {
+        row * self.width + col
+    }
+
+    /// Convert a linear 1D index to a 2D index.
+    fn from_vec_idx(&self, vec_idx: usize) -> (usize, usize) {
+        (vec_idx / self.width, vec_idx % self.width)
+    }
+
+    /// Tries to mark cells as DontPlace.
+    ///
+    /// Valid cell types to mark DontPlace are:
+    /// - Empty => should make changes.
+    /// - DontPlace or Lit => should not make changes.
+    ///
+    /// returns Err(idx, msg) for first cell at idx that cannot be marked DontPlace
+    /// returns Ok(true) if at least one cell was changed
+    /// returns Ok(false) if no cells were changed
+    fn try_mark_dont_place<'a>(
+        &mut self,
+        vec_idxs: impl Iterator<Item = &'a usize>,
+    ) -> Result<bool, (usize, String)> {
+        let mut changes = false;
+        for vec_idx in vec_idxs {
+            let cell = self.at(*vec_idx);
+            match cell {
+                Cell::Empty => {
+                    self.set(*vec_idx, Cell::DontPlace);
+                    changes = true;
+                }
+                Cell::DontPlace | Cell::Lit => {
+                    // do nothing, but don't error
+                }
+                _ => {
+                    return Err((
+                        *vec_idx,
+                        format!(
+                            "Cell {:?}={:?} cannot be marked as DontPlace",
+                            self.from_vec_idx(*vec_idx),
+                            cell
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // Not yet returned, so no changes were made, but still valid
+        Ok(changes)
+    }
+
+    /// Tries to mark cells as Light.
+    ///
+    /// Valid cell types to mark Light are:
+    /// - Empty => should make changes.
+    /// - Light => should not make changes.
+    ///
+    /// Note that even if Empty is a valid cell type, the cell itself might not be valid due to it being able to see another Light.
+    ///
+    /// returns Err(idx, msg) for first cell at idx that cannot be marked Light
+    /// returns Ok(true) if at least one cell was changed
+    /// returns Ok(false) if no cells were changed
+    fn try_mark_light<'a>(
+        &mut self,
+        vec_idxs: impl Iterator<Item = &'a usize>,
+    ) -> Result<bool, (usize, String)> {
+        let mut changes = false;
+
+        for vec_idx in vec_idxs {
+            let seen = self.rays[*vec_idx]
+                .as_ref()
+                .expect("empty cell should have precomputed sees map");
+
+            // TODO: can I avoid clone here?
+            let orthos = &self.orthos[*vec_idx].clone();
+
+            let can_place = seen
+                .iter()
+                .all(|cell_idx| self.at(*cell_idx) != Cell::Light);
+
+            if !can_place {
+                return Err((
+                    *vec_idx,
+                    format!(
+                        "cell {:?} cannot be marked as Light: it sees another light",
+                        self.from_vec_idx(*vec_idx),
+                    ),
+                ));
+            }
+
+            let cell = self.at(*vec_idx);
+            match cell {
+                Cell::Empty => {
+                    // mark everything that the cell sees as Lit
+                    // TODO: can I avoid clone here?
+                    for seen_idx in seen.clone().iter() {
+                        let cell = self.at(*seen_idx);
+
+                        match cell {
+                            Cell::Lit => {}
+                            Cell::Empty | Cell::DontPlace => {
+                                self.set(*seen_idx, Cell::Lit);
+                                // changes = true;
+                            }
+                            _ => {
+                                let (light_row, light_col) = self.from_vec_idx(*vec_idx);
+                                let (seen_row, seen_col) = self.from_vec_idx(*seen_idx);
+                                return Err((
+                                    *vec_idx,
+                                    format!(
+                                        "marking cell ({}, {}) as Light causes error at ({}, {})={:?}: cell cannot be marked as Lit",
+                                        light_row, light_col, seen_row, seen_col, cell
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+
+                    // mark itself as Light
+                    self.set(*vec_idx, Cell::Light);
+                    // handle clue changes by placing a Light
+                    for clue_idx in orthos {
+                        let cell = self.at(*clue_idx);
+                        let can_decrement =
+                            matches!(cell, Cell::Clue1 | Cell::Clue2 | Cell::Clue3 | Cell::Clue4);
+                        if can_decrement {
+                            match cell.decrement() {
+                                Ok(new_cell) => {
+                                    self.set(*clue_idx, new_cell);
+                                    // changes = true;
+                                }
+                                Err(err) => {
+                                    let (light_row, light_col) = self.from_vec_idx(*vec_idx);
+                                    let (clue_row, clue_col) = self.from_vec_idx(*clue_idx);
+                                    return Err((
+                                        *vec_idx,
+                                        format!(
+                                            "marking cell ({}, {}) as Light causes error when decrementing clue at ({}, {})={:?}: {}",
+                                            light_row, light_col, clue_row, clue_col, cell, err
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    changes = true;
+                }
+                Cell::Light => {
+                    // do nothing, but don't error
+                }
+                _ => {
+                    let (row, col) = self.from_vec_idx(*vec_idx);
+                    return Err((
+                        *vec_idx,
+                        format!(
+                            "cell ({}, {})={:?} cannot be marked as Light",
+                            row, col, cell
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // Not yet returned, so no changes were made, but still valid
+        Ok(changes)
+    }
+
+    fn handle_clue0(&mut self, vec_idx: usize) -> Result<bool, (usize, String)> {
+        let orthos = &self.orthos[vec_idx];
+        let empty_orthos = orthos
+            .iter()
+            .filter(|&&idx| matches!(self.at(idx), Cell::Empty | Cell::DontPlace))
+            .cloned() // TODO: can I avoid this clone?
+            .collect::<Vec<_>>();
+
+        match self.try_mark_dont_place(empty_orthos.iter()) {
+            Ok(res) => Ok(res),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn handle_clue3(&mut self, vec_idx: usize) -> Result<bool, (usize, String)> {
+        let mut changes = false;
+        // first the generic one
+        match self.handle_clue_eq_neighs(vec_idx, 3) {
+            Ok(res) => changes = changes | res,
+            Err(err) => return Err(err),
+        }
+
+        // then diagonals
+        let diags = Puzzle::get_diags(vec_idx, self.width, self.height)
+            .into_iter()
+            .filter(|i| matches!(self.at(*i), Cell::Empty | Cell::DontPlace))
+            .collect::<Vec<_>>();
+        match self.try_mark_dont_place(diags.iter()) {
+            Ok(res) => changes = changes | res,
+            Err(err) => return Err(err),
+        }
+
+        Ok(changes)
+    }
+
+    fn handle_clue_eq_neighs(&mut self, vec_idx: usize, n: usize) -> Result<bool, (usize, String)> {
+        let orthos = &self.orthos[vec_idx];
+        let empty_orthos = orthos
+            .iter()
+            .filter(|&&idx| matches!(self.at(idx), Cell::Empty))
+            .cloned() // TODO: can I avoid this clone?
+            .collect::<Vec<_>>();
+
+        // More than n empty orthos, we don't know anything
+        if empty_orthos.len() > n {
+            return Ok(false);
+        }
+
+        // Less than n empty neighbours -- unsatisfiable clue cell
+        if empty_orthos.len() < n {
+            return Err((
+                vec_idx,
+                format!(
+                    "clue cell {:?} has value {}, but only {} empty orthogonal neighbours",
+                    self.from_vec_idx(vec_idx),
+                    n,
+                    empty_orthos.len()
+                ),
+            ));
+        }
+
+        match self.try_mark_light(empty_orthos.iter()) {
+            Ok(res) => Ok(res),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn handle_empty(&mut self, vec_idx: usize) -> Result<bool, (usize, String)> {
+        let seen = self.rays[vec_idx]
+            .as_ref()
+            .expect("Empty cell should have precomputed sees map");
+
+        let cannot_see_empty = seen.iter().all(|idx| self.at(*idx) != Cell::Empty);
+        if cannot_see_empty {
+            match self.try_mark_light([vec_idx].iter()) {
+                Ok(res) => return Ok(res),
+                Err(err) => return Err(err),
+            }
+        }
+
+        Ok(false)
+    }
+
+    fn handle_dont_place(&mut self, vec_idx: usize) -> Result<bool, (usize, String)> {
+        let seen = self.rays[vec_idx]
+            .as_ref()
+            .expect("Empty cell should have precomputed sees map");
+
+        // A cell that cannot host a light is already satisfied if a visible light exists.
+        if seen.iter().any(|&idx| self.at(idx) == Cell::Light) {
+            self.set(vec_idx, Cell::Lit);
+            return Ok(true);
+        }
+
+        let seen_empties = seen
+            .iter()
+            .filter(|&&idx| self.at(idx) == Cell::Empty)
+            .collect::<Vec<_>>();
+
+        // No visible light and no remaining place to put one -> unsatisfiable branch.
+        if seen_empties.is_empty() {
+            return Err((
+                vec_idx,
+                format!(
+                    "cell {:?}=DontPlace cannot be lit: no visible Light and no visible Empty",
+                    self.from_vec_idx(vec_idx)
+                ),
+            ));
+        }
+
+        if seen_empties.len() == 1 {
+            let the_idx = *seen_empties[0];
+            match self.try_mark_light([the_idx].iter()) {
+                Ok(res) => return Ok(res),
+                Err(err) => return Err(err),
+            }
+        }
+
+        Ok(false)
+    }
+
+    fn solve_knowns_once(&mut self) -> Result<bool, (usize, String)> {
+        let mut changed = false;
+
+        for vec_idx in 0..self.cells.len() {
+            let cell = self.at(vec_idx);
+            // let mut cell_changes = false;
+
+            match cell {
+                // A clue 0 cell means that its orthogonal neighbours cannot be lights.
+                Cell::Clue0 => match self.handle_clue0(vec_idx) {
+                    Ok(res) => {
+                        changed = changed | res;
+                        // cell_changes = cell_changes | res;
+                    }
+                    Err(err) => return Err(err),
+                },
+
+                Cell::Clue3 => match self.handle_clue3(vec_idx) {
+                    Ok(res) => {
+                        changed = changed | res;
+                        // cell_changes = cell_changes | res;
+                    }
+                    Err(err) => return Err(err),
+                },
+
+                Cell::Clue1 | Cell::Clue2 | Cell::Clue4 => {
+                    let n = cell
+                        .clue_value()
+                        .expect("cell is guaranteed to be a clue cell with value > 0");
+                    match self.handle_clue_eq_neighs(vec_idx, n) {
+                        Ok(res) => {
+                            changed = changed | res;
+                            // cell_changes = cell_changes | res;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+
+                Cell::DontPlace => match self.handle_dont_place(vec_idx) {
+                    Ok(res) => {
+                        changed = changed | res;
+                        // cell_changes = cell_changes | res;
+                    }
+                    Err(err) => return Err(err),
+                },
+
+                Cell::Empty => match self.handle_empty(vec_idx) {
+                    Ok(res) => {
+                        changed = changed | res;
+                        // cell_changes = cell_changes | res;
+                    }
+                    Err(err) => return Err(err),
+                },
+                _ => {}
+            }
+            // if cell_changes {
+            //     eprintln!(
+            //         // "Changes at {:?} == {:?}:\n{}",
+            //         "Changes at {:?} == {:?}",
+            //         self.from_vec_idx(vec_idx),
+            //         cell,
+            //     );
+            // }
+        }
+
+        Ok(changed)
+    }
+
+    fn at(&self, vec_idx: usize) -> Cell {
+        self.cells[vec_idx]
+    }
+
+    fn set(&mut self, vec_idx: usize, cell: Cell) {
+        self.cells[vec_idx] = cell;
+    }
+
+    // All possible spots to guess a light, sorted by my opinion of likelihood.
+    fn get_guess_candidates(&self) -> Vec<usize> {
+        let mut candidates: Vec<usize> = Vec::new();
+
+        // First all clue cells with empty orthos
+        for vec_idx in 0..self.cells.len() {
+            let cell = self.at(vec_idx);
+            if matches!(cell, Cell::Clue1 | Cell::Clue2 | Cell::Clue3 | Cell::Clue4) {
+                let orthos = &self.orthos[vec_idx];
+                let empty_orthos = orthos
+                    .iter()
+                    .filter(|&&idx| matches!(self.at(idx), Cell::Empty))
+                    .collect::<Vec<_>>();
+
+                candidates.extend(empty_orthos);
+            }
+        }
+
+        // Then other empty cells, sorted by how many empty cells they see
+        let mut empty_cells = self
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|&(idx, cell)| *cell == Cell::Empty && !candidates.contains(&idx))
+            .map(|(idx, _)| idx)
+            .collect::<Vec<_>>();
+
+        // then sort by how many they sey, ascending
+        empty_cells.sort_by_key(|idx| {
+            let seen = self.rays[*idx]
+                .as_ref()
+                .expect("empty cell should have precomputed sees map");
+            seen.iter()
+                .filter(|&&seen_idx| self.at(seen_idx) == Cell::Empty)
+                .count()
+        });
+
+        // add in reverse order (most empty cells seen first)
+        candidates.extend(empty_cells.into_iter().rev());
+
+        candidates
+    }
+
+    fn make_guess(&mut self, vec_idx: usize) -> Result<(), (usize, String)> {
+        // store the guess
+        self.history.push((vec_idx, self.cells.clone()));
+        // then do the guess
+        match self.try_mark_light([vec_idx].iter()) {
+            Err((err_idx, msg)) => Err((
+                vec_idx,
+                format!(
+                    "guessing cell {:?} as Light causes error due to {:?}=={:?}: {}",
+                    self.from_vec_idx(vec_idx),
+                    self.from_vec_idx(err_idx),
+                    self.at(err_idx),
+                    msg
+                ),
+            )),
+            Ok(_) => Ok(()),
+        }
+    }
+
+    fn undo_guess(&mut self) -> bool {
+        match self.history.pop() {
+            Some((vec_idx, prev_state)) => {
+                // first restore previous cells
+                self.cells = prev_state;
+                // then set idx as don't place
+                self.set(vec_idx, Cell::DontPlace);
+
+                // eprintln!(
+                //     "previously incorrectly guessed {:?} as {:?}, setting to {:?}; remaining history length: {}",
+                //     self.from_vec_idx(vec_idx),
+                //     Cell::Light,
+                //     Cell::DontPlace,
+                //     self.history.len()
+                // );
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn solve_knowns(&mut self) -> Result<usize, (usize, String)> {
         let mut iterations = 0;
         let mut done = false;
-        while !done {
-            // eprintln!("Iteration {}:", iterations);
-            iterations += 1;
-            // let copy = self.clone();
-            match self.solve_knowns_once() {
-                Ok(true) => {
-                    // eprintln!("claim changes found");
-                    // eprintln!("previous: \n{}", copy);
-                    // eprintln!("current: \n{}", self);
 
-                    // if copy == *self {
-                    //     eprintln!("but no changes actually found");
-                    //     done = true
-                    // }
-                }
-                Ok(false) => {
-                    // eprintln!("no changes");
-                    done = true
-                }
+        while !done {
+            iterations += 1;
+            // eprintln!("solve_knowns iteration {} ..", iterations);
+            match self.solve_knowns_once() {
+                Ok(true) => {}
+                Ok(false) => done = true,
                 Err(err) => return Err(err),
             }
         }
 
         Ok(iterations)
     }
+
+    /// The puzzle is solved if:
+    /// - there are no empty or dont place cells,
+    /// - all clue cells are satisfied (have value 0),
+    /// - no two light cells see each other.
+    fn is_solved(&self) -> bool {
+        let all_cells_ok = self
+            .cells
+            .iter()
+            .all(|cell| matches!(cell, Cell::Light | Cell::Lit | Cell::Wall | Cell::Clue0));
+
+        // verify no two light cells see each other
+        let no_lights_see_each_other = self
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| **cell == Cell::Light)
+            .all(|(vec_idx, _)| {
+                let seen = self.rays[vec_idx]
+                    .as_ref()
+                    .expect("empty cell should have precomputed sees map");
+                seen.iter().all(|idx| self.at(*idx) != Cell::Light)
+            });
+
+        all_cells_ok && no_lights_see_each_other
+    }
+
+    fn fixed_clue_nos(&self, original: Puzzle) -> Self {
+        let mut new_cells = self.cells.clone();
+
+        for (idx, cell) in self.cells.iter().enumerate() {
+            if matches!(
+                cell,
+                Cell::Clue0 | Cell::Clue1 | Cell::Clue2 | Cell::Clue3 | Cell::Clue4
+            ) {
+                new_cells[idx] = original.at(idx);
+            }
+        }
+
+        Puzzle {
+            width: self.width,
+            height: self.height,
+            cells: new_cells,
+            history: self.history.clone(),
+            rays: self.rays.clone(),
+            orthos: self.orthos.clone(),
+        }
+    }
+
+    pub fn solve(&mut self) -> Result<Puzzle, String> {
+        // Keep a copy so we can put original clue numbers back
+        let copy = self.clone();
+
+        // let mut total_guesses = 0;
+        // let mut total_wrong_guesses = 0;
+
+        loop {
+            match self.solve_knowns() {
+                Ok(_iterations) => {
+                    // eprintln!("Solve knowns done: {} iterations.\n{}", iterations, self)
+                }
+                Err((_err_idx, msg)) => {
+                    // eprintln!(
+                    //     "Error while solving knowns: {:?}={:?}: {}.\n{}",
+                    //     self.from_vec_idx(err_idx),
+                    //     self.at(err_idx),
+                    //     msg,
+                    //     self
+                    // );
+                    if self.history.is_empty() {
+                        return Err(format!(
+                            "No guesses made, but error while solving knowns: {}",
+                            msg
+                        ));
+                    }
+
+                    match self.undo_guess() {
+                        true => {
+                            // total_wrong_guesses += 1;
+                            // eprintln!("have undone previous guess: {}.\n{}", msg, self);
+                            continue;
+                        }
+                        false => {
+                            return Err(format!(
+                                "Error while solving knowns after guess, no history -- puzzle unsolvable: {}.\n{}",
+                                msg, self
+                            ));
+                        }
+                    }
+                }
+            } // solve_knowns
+
+            if self.is_solved() {
+                // eprintln!(
+                //     "Puzzle solved in {} guesses ({} wrong guesses).\n{}",
+                //     total_guesses, total_wrong_guesses, self
+                // );
+                return Ok(self.fixed_clue_nos(copy));
+            } // is_solved
+
+            let mut guess_ok = false;
+            for candidate in self.get_guess_candidates() {
+                // total_guesses += 1;
+                // make a guess
+                match self.make_guess(candidate) {
+                    // Guess not allowed, so try next guess candidate.
+                    Err((err_idx, msg)) => match self.undo_guess() {
+                        true => {
+                            // total_wrong_guesses += 1;
+                            // eprintln!(
+                            //     "Guess at {:?} failed due to {:?}={:?}, could undo: {}.\n{}",
+                            //     self.from_vec_idx(candidate),
+                            //     self.from_vec_idx(err_idx),
+                            //     self.at(err_idx),
+                            //     msg,
+                            //     self
+                            // );
+                        }
+                        false => {
+                            return Err(format!(
+                                "Guess at {:?} failed due to {:?}={:?}, no history -- puzzle unsolvable: {}.\n{}",
+                                self.from_vec_idx(candidate),
+                                self.from_vec_idx(err_idx),
+                                self.at(err_idx),
+                                msg,
+                                self
+                            ));
+                        }
+                    },
+                    // Guess allowed, continue solving
+                    Ok(_) => {
+                        guess_ok = true;
+                        // eprintln!(
+                        //     "Guess {}: guessed {:?}==Light\n{}",
+                        //     total_guesses,
+                        //     self.from_vec_idx(candidate),
+                        //     self
+                        // );
+                        break;
+                    }
+                }
+            } // guess fst candidate
+
+            if !guess_ok {
+                match self.undo_guess() {
+                    true => {
+                        // total_wrong_guesses += 1;
+                        // eprintln!(
+                        //     "No valid guesses in current branch, backtracked; wrong guesses so far: {}.\n{}",
+                        //     total_wrong_guesses, self
+                        // );
+                        continue;
+                    }
+                    false => {
+                        return Err(format!(
+                            "No valid guesses and no history to backtrack. Puzzle cannot be solved. Current state: \n{}",
+                            self
+                        ));
+                    }
+                }
+            }
+        }
+    }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-// TODO: old tests, rewrite to avoid Idx {}
-// #[cfg(test)]
-// mod tests {
-//     use super::*;
+    fn assert_idx_is(x: usize, y: usize, cell: &Cell, puzzle: &Puzzle) {
+        let vec_idx = Puzzle::to_vec_idx(puzzle, x, y);
+        assert_eq!(
+            puzzle.at(vec_idx),
+            *cell,
+            "Expected cell at ({}, {}) to be {:?}, but got {:?}",
+            y,
+            x,
+            cell,
+            puzzle.at(vec_idx)
+        );
+    }
 
-//     fn assert_idx_is(x: usize, y: usize, cell: &Cell, puzzle: &Puzzle) {
-//         let idx = Idx { col: x, row: y };
-//         assert_eq!(puzzle.at(idx), *cell);
-//     }
+    fn assert_dimensions_are(height: usize, width: usize, puzzle: &Puzzle) {
+        assert_eq!(puzzle.width, width);
+        assert_eq!(puzzle.height, height);
+    }
 
-//     fn assert_dimensions_are(height: usize, width: usize, puzzle: &Puzzle) {
-//         assert_eq!(puzzle.width, width);
-//         assert_eq!(puzzle.height, height);
-//     }
+    fn assert_set_eq(mut a: Vec<usize>, mut b: Vec<usize>) {
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b);
+    }
 
-//     #[test]
-//     fn test_parse_puzzle() {
-//         // valid puzzle to parse (not necessarily to solve) with all cell types
-//         let input1 = "\
-//             L.01\n\
-//             .234\n\
-//             .*x#\n";
-//         let puzzle1 = Puzzle::from_str(input1).unwrap();
-//         assert_dimensions_are(3, 4, &puzzle1);
-//         assert_idx_is(0, 0, &Cell::Light, &puzzle1);
-//         assert_idx_is(1, 0, &Cell::Empty, &puzzle1);
-//         assert_idx_is(2, 0, &Cell::Clue0, &puzzle1);
-//         assert_idx_is(3, 0, &Cell::Clue1, &puzzle1);
-//         assert_idx_is(0, 1, &Cell::Empty, &puzzle1);
-//         assert_idx_is(1, 1, &Cell::Clue2, &puzzle1);
-//         assert_idx_is(2, 1, &Cell::Clue3, &puzzle1);
-//         assert_idx_is(3, 1, &Cell::Clue4, &puzzle1);
-//         assert_idx_is(0, 2, &Cell::Empty, &puzzle1);
-//         assert_idx_is(1, 2, &Cell::Lit, &puzzle1);
-//         assert_idx_is(2, 2, &Cell::DontPlace, &puzzle1);
-//         assert_idx_is(3, 2, &Cell::Wall, &puzzle1);
+    #[test]
+    fn test_parse_puzzle() {
+        // valid puzzle to parse (not necessarily to solve) with all cell types
+        let input1 = "\
+            L.01\n\
+            .234\n\
+            .*x#\n";
+        let puzzle1 = Puzzle::from_str(input1).unwrap();
+        assert_dimensions_are(3, 4, &puzzle1);
+        assert_idx_is(0, 0, &Cell::Light, &puzzle1);
+        assert_idx_is(1, 0, &Cell::Empty, &puzzle1);
+        assert_idx_is(2, 0, &Cell::Clue0, &puzzle1);
+        assert_idx_is(3, 0, &Cell::Clue1, &puzzle1);
+        assert_idx_is(0, 1, &Cell::Empty, &puzzle1);
+        assert_idx_is(1, 1, &Cell::Clue2, &puzzle1);
+        assert_idx_is(2, 1, &Cell::Clue3, &puzzle1);
+        assert_idx_is(3, 1, &Cell::Clue4, &puzzle1);
+        assert_idx_is(0, 2, &Cell::Empty, &puzzle1);
+        assert_idx_is(1, 2, &Cell::Lit, &puzzle1);
+        assert_idx_is(2, 2, &Cell::DontPlace, &puzzle1);
+        assert_idx_is(3, 2, &Cell::Wall, &puzzle1);
 
-//         // empty puzzle fails
-//         let input2 = "";
-//         assert!(Puzzle::from_str(input2).is_err());
+        // empty puzzle fails
+        let input2 = "";
+        assert!(Puzzle::from_str(input2).is_err());
 
-//         // mismatched row lengths fail
-//         let input3 = "\
-//             ..\n\
-//             .\n";
-//         assert!(Puzzle::from_str(input3).is_err());
-//     }
+        // mismatched row lengths fail
+        let input3 = "\
+            ..\n\
+            .\n";
+        assert!(Puzzle::from_str(input3).is_err());
+    }
 
-//     #[test]
-//     fn test_idx_can_see_these() {
-//         let puzzle = Puzzle::from_str(
-//             "\
-//             ....\n\
-//             .#..\n\
-//             ..#.\n\
-//             ....\n",
-//         )
-//         .unwrap();
-//         let dims = Idx {
-//             col: puzzle.width,
-//             row: puzzle.height,
-//         };
-//         let testcases: Vec<(Idx, Vec<Idx>)> = vec![
-//             (
-//                 // Top left sees all the way to the right and all the way down
-//                 Idx { col: 0, row: 0 },
-//                 vec![
-//                     Idx { col: 0, row: 1 },
-//                     Idx { col: 0, row: 2 },
-//                     Idx { col: 0, row: 3 },
-//                     Idx { col: 1, row: 0 },
-//                     Idx { col: 2, row: 0 },
-//                     Idx { col: 3, row: 0 },
-//                 ],
-//             ),
-//             (
-//                 // This cell can only see the top row due to the wall below it
-//                 Idx { col: 1, row: 0 },
-//                 vec![
-//                     Idx { col: 0, row: 0 },
-//                     Idx { col: 2, row: 0 },
-//                     Idx { col: 3, row: 0 },
-//                 ],
-//             ),
-//             (
-//                 // This cell can see the top row, and a single cell below it
-//                 Idx { col: 2, row: 0 },
-//                 vec![
-//                     Idx { col: 0, row: 0 },
-//                     Idx { col: 1, row: 0 },
-//                     Idx { col: 3, row: 0 },
-//                     Idx { col: 2, row: 1 },
-//                 ],
-//             ),
-//             (
-//                 // Top right sees all the way to the left, and all the way down
-//                 Idx { col: 3, row: 0 },
-//                 vec![
-//                     Idx { col: 0, row: 0 },
-//                     Idx { col: 1, row: 0 },
-//                     Idx { col: 2, row: 0 },
-//                     Idx { col: 3, row: 1 },
-//                     Idx { col: 3, row: 2 },
-//                     Idx { col: 3, row: 3 },
-//                 ],
-//             ),
-//         ];
+    #[test]
+    fn test_get_diags() {
+        let width = 4;
+        let height = 3;
 
-//         for (idx, expected) in testcases {
-//             // Testcase incorrect if expected indices don't occur in puzzle
-//             expected.iter().for_each(|idx| {
-//                 assert!(
-//                     idx.is_valid_for(dims),
-//                     "Testcase error: expected index {:?} is out of bounds for puzzle of width {} and height {}",
-//                     idx, puzzle.width, puzzle.height
-//                 );
-//             });
-//             let dims = Idx {
-//                 col: puzzle.width,
-//                 row: puzzle.height,
-//             };
-//             let is_wall = |i: Idx| {
-//                 matches!(
-//                     puzzle.at(i),
-//                     Cell::Wall
-//                         | Cell::Clue0
-//                         | Cell::Clue1
-//                         | Cell::Clue2
-//                         | Cell::Clue3
-//                         | Cell::Clue4
-//                 )
-//             };
-//             let actual = idx.sees_to(dims, is_wall);
+        // grid:
+        // 0  1  2  3
+        // 4  5  6  7
+        // 8  9 10 11
 
-//             // Result incorrect if actual indices don't occur in puzzle
-//             actual.iter().for_each(|idx| {
-//                 assert!(
-//                     idx.is_valid_for(dims),
-//                     "Expected to only see indices within bounds, but got out-of-bounds index {:?} for puzzle of width {} and height {}",
-//                     idx, puzzle.width, puzzle.height
-//                 );
-//             });
+        // 0 has 5 has diag
+        assert_set_eq(Puzzle::get_diags(0, width, height), vec![5]);
 
-//             // Expect lengths to match, otherwise wrong
-//             let actual_len = actual.len();
-//             let expect_len = expected.len();
-//             assert_eq!(
-//                 actual_len, expect_len,
-//                 "Length mismatch: expected to see {} cells from index {:?}, but actually saw {} cells",
-//                 expect_len, idx, actual_len
-//             );
+        // 3 has 6 as diag
+        assert_set_eq(Puzzle::get_diags(3, width, height), vec![6]);
 
-//             let set_equal = actual.iter().all(|idx| expected.contains(idx))
-//                 && expected.iter().all(|idx| actual.contains(idx));
-//             assert!(
-//                 set_equal,
-//                 "Expected to see indices {:?} from index {:?}, but actually saw indices {:?}",
-//                 expected, idx, actual
-//             );
-//         }
-//     }
+        // 8 has 5 as diag
+        assert_set_eq(Puzzle::get_diags(8, width, height), vec![5]);
 
-//     /// TODO: Before fixing the bugs above, I should write a proper test for solve_once, so I know what to work towards.
-//     #[test]
-//     fn test_solve_once() {
-//         todo!()
-//     }
-// }
+        // 11 has 6 as diag
+        assert_set_eq(Puzzle::get_diags(11, width, height), vec![6]);
+
+        // 5 has 0, 2, 8, 10 as diags
+        assert_set_eq(Puzzle::get_diags(5, width, height), vec![0, 2, 8, 10]);
+    }
+
+    #[test]
+    fn test_get_orthos() {
+        let width = 4;
+        let height = 3;
+
+        // grid:
+        // 0  1  2  3
+        // 4  5  6  7
+        // 8  9 10 11
+
+        // 0 has 1 and 4 as orthos
+        assert_set_eq(Puzzle::get_orthos(0, width, height), vec![1, 4]);
+
+        // 3 has 2 and 7 as orthos
+        assert_set_eq(Puzzle::get_orthos(3, width, height), vec![2, 7]);
+
+        // 8 has 4 and 9 as orthos
+        assert_set_eq(Puzzle::get_orthos(8, width, height), vec![4, 9]);
+
+        // 11 has 7 and 10 as orthos
+        assert_set_eq(Puzzle::get_orthos(11, width, height), vec![7, 10]);
+
+        // 5 has 1, 4, 6, 9 as orthos
+        assert_set_eq(Puzzle::get_orthos(5, width, height), vec![1, 4, 6, 9]);
+    }
+
+    #[test]
+    fn test_sees_to() {
+        let width = 4;
+        let height = 3;
+
+        // grid idx:
+        // 0  1  2  3
+        // 4  5  6  7
+        // 8  9 10 11
+
+        // grid:
+        // . . # .
+        // . . . .
+        // # . . .
+        let cells = vec![
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Wall,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Wall,
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Empty,
+        ];
+
+        // 0 sees 1 and 4
+        assert_set_eq(Puzzle::sees_to(&cells, width, height, 0), vec![1, 4]);
+
+        // 5 sees 1, 6, 7, 9, 4
+        assert_set_eq(
+            Puzzle::sees_to(&cells, width, height, 5),
+            vec![1, 6, 7, 9, 4],
+        );
+
+        // 10 sees 6, 11, 9
+        assert_set_eq(Puzzle::sees_to(&cells, width, height, 10), vec![6, 11, 9]);
+    }
+}
