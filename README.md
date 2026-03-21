@@ -42,7 +42,7 @@ Since akari is [NP Complete](<http://mountainvistasoft.com/docs/lightup-is-np-co
 
 - If a clue cell has a 4, then we know each of its neighbors must have a light.
 
-```
+```raw
 . . .      . L .
 . 4 .  ->  L 4 L
 . . .      . L .
@@ -50,7 +50,7 @@ Since akari is [NP Complete](<http://mountainvistasoft.com/docs/lightup-is-np-co
 
 - More generally, for any clue cell with digit `n` and precisely `n` open neighbors, all of those neighbors must have a light.
 
-```
+```raw
 . # .      . # .
 . 3 .  ->  L 3 L
 . . .      . L .
@@ -58,7 +58,7 @@ Since akari is [NP Complete](<http://mountainvistasoft.com/docs/lightup-is-np-co
 
 - If a clue cell has 0, then we know it's neighbors aren't allowed any lights.
 
-```
+```raw
 . . .      . x .
 . 0 .  ->  x 0 x
 . . .      . x .
@@ -66,7 +66,7 @@ Since akari is [NP Complete](<http://mountainvistasoft.com/docs/lightup-is-np-co
 
 - Placing a light diagonally across a clue cell with digit 3 will block two of its neighbors, making it impossible. So we know such cells aren't allowed any lights.
 
-```
+```raw
 . . .      x . x
 . 3 .  ->  . 3 .
 . . .      x . x
@@ -74,7 +74,7 @@ Since akari is [NP Complete](<http://mountainvistasoft.com/docs/lightup-is-np-co
 
 - Any unlit cells in it's own little component must also be lit.
 
-```
+```raw
 . # .      . # .
 # . #  ->  # L #
 . # .      . # .

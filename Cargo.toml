@@ -2,3 +2,10 @@
 name = "hikari"
 version = "0.0.1"
 edition = "2024"
+
+[dev-dependencies]
+criterion = "0.8.2"
+
+[[bench]]
+name = "bench_read"
+harness = false

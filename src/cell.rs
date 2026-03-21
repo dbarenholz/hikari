@@ -1,6 +1,4 @@
-use std::
-    fmt::{self}
-;
+use std::fmt::{self};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Cell {
@@ -30,16 +28,16 @@ impl fmt::Display for Cell {
         let reset = "\x1b[0m";
 
         match self {
-            Cell::Empty => write!(f, "{}{}{}", gray, '.', reset),
+            Cell::Empty => write!(f, "{gray}.{reset}"),
             Cell::Wall => write!(f, "#"),
-            Cell::Light => write!(f, "{}{}{}", green, 'L', reset),
-            Cell::Lit => write!(f, "{}{}{}", yellow, '*', reset),
-            Cell::DontPlace => write!(f, "{}{}{}", red, 'x', reset),
-            Cell::Clue0 => write!(f, "{}{}{}", cyan, '0', reset),
-            Cell::Clue1 => write!(f, "{}{}{}", cyan, '1', reset),
-            Cell::Clue2 => write!(f, "{}{}{}", cyan, '2', reset),
-            Cell::Clue3 => write!(f, "{}{}{}", cyan, '3', reset),
-            Cell::Clue4 => write!(f, "{}{}{}", cyan, '4', reset),
+            Cell::Light => write!(f, "{green}L{reset}"),
+            Cell::Lit => write!(f, "{yellow}*{reset}"),
+            Cell::DontPlace => write!(f, "{red}x{reset}"),
+            Cell::Clue0 => write!(f, "{cyan}0{reset}"),
+            Cell::Clue1 => write!(f, "{cyan}1{reset}"),
+            Cell::Clue2 => write!(f, "{cyan}2{reset}"),
+            Cell::Clue3 => write!(f, "{cyan}3{reset}"),
+            Cell::Clue4 => write!(f, "{cyan}4{reset}"),
         }
     }
 }

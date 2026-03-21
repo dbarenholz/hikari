@@ -16,10 +16,6 @@ pub struct Puzzle {
     pub(crate) cells: Vec<Cell>, // mut
     /// A history of guesses: idx_changed, cells before change. Used for undoing guesses.
     pub(crate) history: Vec<(usize, Vec<Cell>)>, // mut
-    /// A precomputed map that stores, for each empty cell, the set of cells it can see by shooting a ray orthogonally until a non-empty cell is hit.
-    pub(crate) rays: Vec<Option<Vec<usize>>>, // immutable
-    /// A precomputed map that stores, for each cell, the set of its orthogonal in-bounds neighbours (regardless of cell type).
-    pub(crate) orthos: Vec<Vec<usize>>, // immutable
 }
 
 impl FromStr for Puzzle {
@@ -63,14 +59,11 @@ impl FromStr for Puzzle {
             }
         }
 
-        let precomputed = Puzzle::precompute(&cells, width, height);
         Ok(Puzzle {
             width,
             height,
             cells,
             history: Vec::new(),
-            rays: precomputed.0,
-            orthos: precomputed.1,
         })
     }
 }
@@ -97,7 +90,7 @@ impl fmt::Display for Puzzle {
                 if col > 0 {
                     write!(f, "{}", inner_v)?;
                 }
-                write!(f, " {} ", self.at(self.to_vec_idx(col, row)))?;
+                write!(f, " {} ", self.at(self.to_1d_idx(col, row)))?;
             }
             writeln!(f, "{}", outer_v)?;
 
@@ -118,93 +111,70 @@ impl fmt::Display for Puzzle {
 }
 
 impl Puzzle {
-    /// Precomputes two sets of data we want to use during solving:
-    /// 1) For each empty cell, the set of cells it can see by shooting a ray orthogonally until a non-empty cell is hit.
-    /// 2) For each cell, the set of its orthogonal in-bounds neighbours (regardless of cell type).
-    fn precompute(
-        cells: &Vec<Cell>,
-        width: usize,
-        height: usize,
-    ) -> (Vec<Option<Vec<usize>>>, Vec<Vec<usize>>) {
-        let mut rays = Vec::with_capacity(cells.len());
-        let mut orthos = Vec::with_capacity(cells.len());
-
-        for vec_idx in 0..cells.len() {
-            let cell = &cells[vec_idx];
-            let neighs = Self::get_orthos(vec_idx, width, height);
-            orthos.insert(vec_idx, neighs);
-
-            match cell {
-                Cell::Empty => {
-                    let sees = Self::sees_to(&cells, width, height, vec_idx);
-                    rays.insert(vec_idx, Some(sees));
-                }
-                _ => {
-                    rays.insert(vec_idx, None);
-                }
-            }
-        }
-
-        (rays, orthos)
+    /// Reads a puzzle from a file at the given path.
+    pub fn from_file(path: &str) -> Result<Self, String> {
+        let contents = std::fs::read_to_string(path)
+            .map_err(|e| format!("Error reading puzzle from file {}: {}", path, e))?;
+        Self::from_str(&contents)
     }
 
-    fn get_diags(vec_idx: usize, width: usize, height: usize) -> Vec<usize> {
+    fn get_diags(&self, vec_idx: usize) -> Vec<usize> {
         let mut diags = Vec::new();
-        let (row, col) = (vec_idx / width, vec_idx % width);
+        let (row, col) = Self::to_2d_idx(self, vec_idx);
 
         if row > 0 && col > 0 {
-            diags.push((row - 1) * width + (col - 1));
+            diags.push((row - 1) * self.width + (col - 1));
         }
-        if row > 0 && col + 1 < width {
-            diags.push((row - 1) * width + (col + 1));
+        if row > 0 && col + 1 < self.width {
+            diags.push((row - 1) * self.width + (col + 1));
         }
-        if row + 1 < height && col > 0 {
-            diags.push((row + 1) * width + (col - 1));
+        if row + 1 < self.height && col > 0 {
+            diags.push((row + 1) * self.width + (col - 1));
         }
-        if row + 1 < height && col + 1 < width {
-            diags.push((row + 1) * width + (col + 1));
+        if row + 1 < self.height && col + 1 < self.width {
+            diags.push((row + 1) * self.width + (col + 1));
         }
 
         diags
     }
 
-    fn get_orthos(vec_idx: usize, width: usize, height: usize) -> Vec<usize> {
+    fn get_orthos(&self, vec_idx: usize) -> Vec<usize> {
         let mut orthos = Vec::new();
-        let (row, col) = (vec_idx / width, vec_idx % width);
+        let (row, col) = Self::to_2d_idx(self, vec_idx);
 
         if row > 0 {
-            orthos.push((row - 1) * width + col);
+            orthos.push((row - 1) * self.width + col);
         }
-        if row + 1 < height {
-            orthos.push((row + 1) * width + col);
+        if row + 1 < self.height {
+            orthos.push((row + 1) * self.width + col);
         }
         if col > 0 {
-            orthos.push(row * width + (col - 1));
+            orthos.push(row * self.width + (col - 1));
         }
-        if col + 1 < width {
-            orthos.push(row * width + (col + 1));
+        if col + 1 < self.width {
+            orthos.push(row * self.width + (col + 1));
         }
 
         orthos
     }
 
-    fn sees_to(cells: &[Cell], width: usize, height: usize, vec_idx: usize) -> Vec<usize> {
+    fn sees_to(&self, vec_idx: usize) -> Vec<usize> {
         let mut sees = Vec::new();
-        let (row, col) = (vec_idx / width, vec_idx % width);
+        let (row, col) = Self::to_2d_idx(self, vec_idx);
 
         // up
         for r in (0..row).rev() {
-            let vec_idx = r * width + col;
-            if cells[vec_idx] != Cell::Empty {
+            let vec_idx = r * self.width + col;
+            if self.cells[vec_idx] != Cell::Empty {
                 break;
             }
             sees.push(vec_idx);
         }
 
         // down
-        for r in row + 1..height {
-            let vec_idx = r * width + col;
-            if cells[vec_idx] != Cell::Empty {
+        for r in row + 1..self.height {
+            let vec_idx = r * self.width + col;
+            if self.cells[vec_idx] != Cell::Empty {
                 break;
             }
             sees.push(vec_idx);
@@ -212,17 +182,17 @@ impl Puzzle {
 
         // left
         for c in (0..col).rev() {
-            let vec_idx = row * width + c;
-            if cells[vec_idx] != Cell::Empty {
+            let vec_idx = row * self.width + c;
+            if self.cells[vec_idx] != Cell::Empty {
                 break;
             }
             sees.push(vec_idx);
         }
 
         // right
-        for c in col + 1..width {
-            let vec_idx = row * width + c;
-            if cells[vec_idx] != Cell::Empty {
+        for c in col + 1..self.width {
+            let vec_idx = row * self.width + c;
+            if self.cells[vec_idx] != Cell::Empty {
                 break;
             }
             sees.push(vec_idx);
@@ -232,12 +202,12 @@ impl Puzzle {
     }
 
     /// Convert a 2D index to a linear 1D index.
-    fn to_vec_idx(&self, col: usize, row: usize) -> usize {
+    fn to_1d_idx(&self, col: usize, row: usize) -> usize {
         row * self.width + col
     }
 
     /// Convert a linear 1D index to a 2D index.
-    fn from_vec_idx(&self, vec_idx: usize) -> (usize, usize) {
+    fn to_2d_idx(&self, vec_idx: usize) -> (usize, usize) {
         (vec_idx / self.width, vec_idx % self.width)
     }
 
@@ -270,7 +240,7 @@ impl Puzzle {
                         *vec_idx,
                         format!(
                             "Cell {:?}={:?} cannot be marked as DontPlace",
-                            self.from_vec_idx(*vec_idx),
+                            self.to_2d_idx(*vec_idx),
                             cell
                         ),
                     ));
@@ -300,12 +270,8 @@ impl Puzzle {
         let mut changes = false;
 
         for vec_idx in vec_idxs {
-            let seen = self.rays[*vec_idx]
-                .as_ref()
-                .expect("empty cell should have precomputed sees map");
-
-            // TODO: can I avoid clone here?
-            let orthos = &self.orthos[*vec_idx].clone();
+            let seen = self.sees_to(*vec_idx);
+            let orthos = &self.get_orthos(*vec_idx);
 
             let can_place = seen
                 .iter()
@@ -316,7 +282,7 @@ impl Puzzle {
                     *vec_idx,
                     format!(
                         "cell {:?} cannot be marked as Light: it sees another light",
-                        self.from_vec_idx(*vec_idx),
+                        self.to_2d_idx(*vec_idx),
                     ),
                 ));
             }
@@ -336,8 +302,8 @@ impl Puzzle {
                                 // changes = true;
                             }
                             _ => {
-                                let (light_row, light_col) = self.from_vec_idx(*vec_idx);
-                                let (seen_row, seen_col) = self.from_vec_idx(*seen_idx);
+                                let (light_row, light_col) = self.to_2d_idx(*vec_idx);
+                                let (seen_row, seen_col) = self.to_2d_idx(*seen_idx);
                                 return Err((
                                     *vec_idx,
                                     format!(
@@ -363,8 +329,8 @@ impl Puzzle {
                                     // changes = true;
                                 }
                                 Err(err) => {
-                                    let (light_row, light_col) = self.from_vec_idx(*vec_idx);
-                                    let (clue_row, clue_col) = self.from_vec_idx(*clue_idx);
+                                    let (light_row, light_col) = self.to_2d_idx(*vec_idx);
+                                    let (clue_row, clue_col) = self.to_2d_idx(*clue_idx);
                                     return Err((
                                         *vec_idx,
                                         format!(
@@ -382,7 +348,7 @@ impl Puzzle {
                     // do nothing, but don't error
                 }
                 _ => {
-                    let (row, col) = self.from_vec_idx(*vec_idx);
+                    let (row, col) = self.to_2d_idx(*vec_idx);
                     return Err((
                         *vec_idx,
                         format!(
@@ -399,7 +365,7 @@ impl Puzzle {
     }
 
     fn handle_clue0(&mut self, vec_idx: usize) -> Result<bool, (usize, String)> {
-        let orthos = &self.orthos[vec_idx];
+        let orthos = &self.get_orthos(vec_idx);
         let empty_orthos = orthos
             .iter()
             .filter(|&&idx| matches!(self.at(idx), Cell::Empty | Cell::DontPlace))
@@ -416,17 +382,18 @@ impl Puzzle {
         let mut changes = false;
         // first the generic one
         match self.handle_clue_eq_neighs(vec_idx, 3) {
-            Ok(res) => changes = changes | res,
+            Ok(res) => changes |= res,
             Err(err) => return Err(err),
         }
 
         // then diagonals
-        let diags = Puzzle::get_diags(vec_idx, self.width, self.height)
+        let diags = self
+            .get_diags(vec_idx)
             .into_iter()
             .filter(|i| matches!(self.at(*i), Cell::Empty | Cell::DontPlace))
             .collect::<Vec<_>>();
         match self.try_mark_dont_place(diags.iter()) {
-            Ok(res) => changes = changes | res,
+            Ok(res) => changes |= res,
             Err(err) => return Err(err),
         }
 
@@ -434,7 +401,7 @@ impl Puzzle {
     }
 
     fn handle_clue_eq_neighs(&mut self, vec_idx: usize, n: usize) -> Result<bool, (usize, String)> {
-        let orthos = &self.orthos[vec_idx];
+        let orthos = &self.get_orthos(vec_idx);
         let empty_orthos = orthos
             .iter()
             .filter(|&&idx| matches!(self.at(idx), Cell::Empty))
@@ -452,7 +419,7 @@ impl Puzzle {
                 vec_idx,
                 format!(
                     "clue cell {:?} has value {}, but only {} empty orthogonal neighbours",
-                    self.from_vec_idx(vec_idx),
+                    self.to_2d_idx(vec_idx),
                     n,
                     empty_orthos.len()
                 ),
@@ -466,9 +433,7 @@ impl Puzzle {
     }
 
     fn handle_empty(&mut self, vec_idx: usize) -> Result<bool, (usize, String)> {
-        let seen = self.rays[vec_idx]
-            .as_ref()
-            .expect("Empty cell should have precomputed sees map");
+        let seen = self.sees_to(vec_idx);
 
         let cannot_see_empty = seen.iter().all(|idx| self.at(*idx) != Cell::Empty);
         if cannot_see_empty {
@@ -482,9 +447,7 @@ impl Puzzle {
     }
 
     fn handle_dont_place(&mut self, vec_idx: usize) -> Result<bool, (usize, String)> {
-        let seen = self.rays[vec_idx]
-            .as_ref()
-            .expect("Empty cell should have precomputed sees map");
+        let seen = self.sees_to(vec_idx);
 
         // A cell that cannot host a light is already satisfied if a visible light exists.
         if seen.iter().any(|&idx| self.at(idx) == Cell::Light) {
@@ -503,7 +466,7 @@ impl Puzzle {
                 vec_idx,
                 format!(
                     "cell {:?}=DontPlace cannot be lit: no visible Light and no visible Empty",
-                    self.from_vec_idx(vec_idx)
+                    self.to_2d_idx(vec_idx)
                 ),
             ));
         }
@@ -530,7 +493,7 @@ impl Puzzle {
                 // A clue 0 cell means that its orthogonal neighbours cannot be lights.
                 Cell::Clue0 => match self.handle_clue0(vec_idx) {
                     Ok(res) => {
-                        changed = changed | res;
+                        changed |= res;
                         // cell_changes = cell_changes | res;
                     }
                     Err(err) => return Err(err),
@@ -538,7 +501,7 @@ impl Puzzle {
 
                 Cell::Clue3 => match self.handle_clue3(vec_idx) {
                     Ok(res) => {
-                        changed = changed | res;
+                        changed |= res;
                         // cell_changes = cell_changes | res;
                     }
                     Err(err) => return Err(err),
@@ -550,7 +513,7 @@ impl Puzzle {
                         .expect("cell is guaranteed to be a clue cell with value > 0");
                     match self.handle_clue_eq_neighs(vec_idx, n) {
                         Ok(res) => {
-                            changed = changed | res;
+                            changed |= res;
                             // cell_changes = cell_changes | res;
                         }
                         Err(err) => return Err(err),
@@ -559,7 +522,7 @@ impl Puzzle {
 
                 Cell::DontPlace => match self.handle_dont_place(vec_idx) {
                     Ok(res) => {
-                        changed = changed | res;
+                        changed |= res;
                         // cell_changes = cell_changes | res;
                     }
                     Err(err) => return Err(err),
@@ -567,7 +530,7 @@ impl Puzzle {
 
                 Cell::Empty => match self.handle_empty(vec_idx) {
                     Ok(res) => {
-                        changed = changed | res;
+                        changed |= res;
                         // cell_changes = cell_changes | res;
                     }
                     Err(err) => return Err(err),
@@ -603,7 +566,7 @@ impl Puzzle {
         for vec_idx in 0..self.cells.len() {
             let cell = self.at(vec_idx);
             if matches!(cell, Cell::Clue1 | Cell::Clue2 | Cell::Clue3 | Cell::Clue4) {
-                let orthos = &self.orthos[vec_idx];
+                let orthos = &self.get_orthos(vec_idx);
                 let empty_orthos = orthos
                     .iter()
                     .filter(|&&idx| matches!(self.at(idx), Cell::Empty))
@@ -624,10 +587,8 @@ impl Puzzle {
 
         // then sort by how many they sey, ascending
         empty_cells.sort_by_key(|idx| {
-            let seen = self.rays[*idx]
-                .as_ref()
-                .expect("empty cell should have precomputed sees map");
-            seen.iter()
+            self.sees_to(*idx)
+                .iter()
                 .filter(|&&seen_idx| self.at(seen_idx) == Cell::Empty)
                 .count()
         });
@@ -647,8 +608,8 @@ impl Puzzle {
                 vec_idx,
                 format!(
                     "guessing cell {:?} as Light causes error due to {:?}=={:?}: {}",
-                    self.from_vec_idx(vec_idx),
-                    self.from_vec_idx(err_idx),
+                    self.to_2d_idx(vec_idx),
+                    self.to_2d_idx(err_idx),
                     self.at(err_idx),
                     msg
                 ),
@@ -712,10 +673,9 @@ impl Puzzle {
             .enumerate()
             .filter(|(_, cell)| **cell == Cell::Light)
             .all(|(vec_idx, _)| {
-                let seen = self.rays[vec_idx]
-                    .as_ref()
-                    .expect("empty cell should have precomputed sees map");
-                seen.iter().all(|idx| self.at(*idx) != Cell::Light)
+                self.sees_to(vec_idx)
+                    .iter()
+                    .all(|idx| self.at(*idx) != Cell::Light)
             });
 
         all_cells_ok && no_lights_see_each_other
@@ -738,8 +698,6 @@ impl Puzzle {
             height: self.height,
             cells: new_cells,
             history: self.history.clone(),
-            rays: self.rays.clone(),
-            orthos: self.orthos.clone(),
         }
     }
 
@@ -815,8 +773,8 @@ impl Puzzle {
                         false => {
                             return Err(format!(
                                 "Guess at {:?} failed due to {:?}={:?}, no history -- puzzle unsolvable: {}.\n{}",
-                                self.from_vec_idx(candidate),
-                                self.from_vec_idx(err_idx),
+                                self.to_2d_idx(candidate),
+                                self.to_2d_idx(err_idx),
                                 self.at(err_idx),
                                 msg,
                                 self
@@ -864,7 +822,7 @@ mod tests {
     use super::*;
 
     fn assert_idx_is(x: usize, y: usize, cell: &Cell, puzzle: &Puzzle) {
-        let vec_idx = Puzzle::to_vec_idx(puzzle, x, y);
+        let vec_idx = Puzzle::to_1d_idx(puzzle, x, y);
         assert_eq!(
             puzzle.at(vec_idx),
             *cell,
@@ -922,8 +880,11 @@ mod tests {
 
     #[test]
     fn test_get_diags() {
-        let width = 4;
-        let height = 3;
+        let grid = "\
+            ....\n\
+            ....\n\
+            ....\n";
+        let puzzle = Puzzle::from_str(grid).unwrap();
 
         // grid:
         // 0  1  2  3
@@ -931,25 +892,28 @@ mod tests {
         // 8  9 10 11
 
         // 0 has 5 has diag
-        assert_set_eq(Puzzle::get_diags(0, width, height), vec![5]);
+        assert_set_eq(puzzle.get_diags(0), vec![5]);
 
         // 3 has 6 as diag
-        assert_set_eq(Puzzle::get_diags(3, width, height), vec![6]);
+        assert_set_eq(puzzle.get_diags(3), vec![6]);
 
         // 8 has 5 as diag
-        assert_set_eq(Puzzle::get_diags(8, width, height), vec![5]);
+        assert_set_eq(puzzle.get_diags(8), vec![5]);
 
         // 11 has 6 as diag
-        assert_set_eq(Puzzle::get_diags(11, width, height), vec![6]);
+        assert_set_eq(puzzle.get_diags(11), vec![6]);
 
         // 5 has 0, 2, 8, 10 as diags
-        assert_set_eq(Puzzle::get_diags(5, width, height), vec![0, 2, 8, 10]);
+        assert_set_eq(puzzle.get_diags(5), vec![0, 2, 8, 10]);
     }
 
     #[test]
     fn test_get_orthos() {
-        let width = 4;
-        let height = 3;
+        let grid = "\
+            ....\n\
+            ....\n\
+            ....\n";
+        let puzzle = Puzzle::from_str(grid).unwrap();
 
         // grid:
         // 0  1  2  3
@@ -957,60 +921,41 @@ mod tests {
         // 8  9 10 11
 
         // 0 has 1 and 4 as orthos
-        assert_set_eq(Puzzle::get_orthos(0, width, height), vec![1, 4]);
+        assert_set_eq(puzzle.get_orthos(0), vec![1, 4]);
 
         // 3 has 2 and 7 as orthos
-        assert_set_eq(Puzzle::get_orthos(3, width, height), vec![2, 7]);
+        assert_set_eq(puzzle.get_orthos(3), vec![2, 7]);
 
         // 8 has 4 and 9 as orthos
-        assert_set_eq(Puzzle::get_orthos(8, width, height), vec![4, 9]);
+        assert_set_eq(puzzle.get_orthos(8), vec![4, 9]);
 
         // 11 has 7 and 10 as orthos
-        assert_set_eq(Puzzle::get_orthos(11, width, height), vec![7, 10]);
+        assert_set_eq(puzzle.get_orthos(11), vec![7, 10]);
 
         // 5 has 1, 4, 6, 9 as orthos
-        assert_set_eq(Puzzle::get_orthos(5, width, height), vec![1, 4, 6, 9]);
+        assert_set_eq(puzzle.get_orthos(5), vec![1, 4, 6, 9]);
     }
 
     #[test]
     fn test_sees_to() {
-        let width = 4;
-        let height = 3;
+        let grid = "\
+            ..#.\n\
+            ....\n\
+            #...\n";
+        let puzzle = Puzzle::from_str(grid).unwrap();
 
         // grid idx:
         // 0  1  2  3
         // 4  5  6  7
         // 8  9 10 11
-
-        // grid:
-        // . . # .
-        // . . . .
-        // # . . .
-        let cells = vec![
-            Cell::Empty,
-            Cell::Empty,
-            Cell::Wall,
-            Cell::Empty,
-            Cell::Empty,
-            Cell::Empty,
-            Cell::Empty,
-            Cell::Empty,
-            Cell::Wall,
-            Cell::Empty,
-            Cell::Empty,
-            Cell::Empty,
-        ];
-
+        
         // 0 sees 1 and 4
-        assert_set_eq(Puzzle::sees_to(&cells, width, height, 0), vec![1, 4]);
+        assert_set_eq(puzzle.sees_to(0), vec![1, 4]);
 
         // 5 sees 1, 6, 7, 9, 4
-        assert_set_eq(
-            Puzzle::sees_to(&cells, width, height, 5),
-            vec![1, 6, 7, 9, 4],
-        );
+        assert_set_eq(puzzle.sees_to(5), vec![1, 6, 7, 9, 4]);
 
         // 10 sees 6, 11, 9
-        assert_set_eq(Puzzle::sees_to(&cells, width, height, 10), vec![6, 11, 9]);
+        assert_set_eq(puzzle.sees_to(10), vec![6, 11, 9]);
     }
 }
