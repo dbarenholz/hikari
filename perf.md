@@ -38,5 +38,4 @@ Puzzle::solve/grid 128    time: [13.723 µs 13.739 µs 13.764 µs]
 Puzzle::solve/grid 361    time: [126.79 µs 126.90 µs 127.08 µs]
 ```
 
-**Basically the same as baseline -- using `struct Cell` is comfy and no speedloss over not using it.**
-
+**Basically the same as baseline -- using `enum Cell` is comfy and not slower.**

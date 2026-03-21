@@ -34,81 +34,38 @@ Here's an example.
 .0...
 ```
 
-When printing a solution, we use `L` for the lights that are placed.
+When printing a (partial) solution, we use `L` for the lights that are placed, `*` for cells that are lit up, and `x` for cells where we know we can't place a light.
 
 ### Solving strategy
 
 Since akari is [NP Complete](<http://mountainvistasoft.com/docs/lightup-is-np-complete.pdf>) (read: hard to solve), we have to somehow try all possibilities. But, we can be slightly smart:
 
-- If a clue cell has a 4, then we know each of its neighbors must have a light.
-
-```raw
-. . .      . L .
-. 4 .  ->  L 4 L
-. . .      . L .
-```
-
-- More generally, for any clue cell with digit `n` and precisely `n` open neighbors, all of those neighbors must have a light.
-
-```raw
-. # .      . # .
-. 3 .  ->  L 3 L
-. . .      . L .
-```
-
-- If a clue cell has 0, then we know it's neighbors aren't allowed any lights.
-
-```raw
-. . .      . x .
-. 0 .  ->  x 0 x
-. . .      . x .
-```
-
-- Placing a light diagonally across a clue cell with digit 3 will block two of its neighbors, making it impossible. So we know such cells aren't allowed any lights.
-
-```raw
-. . .      x . x
-. 3 .  ->  . 3 .
-. . .      x . x
-```
-
-- Any unlit cells in it's own little component must also be lit.
-
-```raw
-. # .      . # .
-# . #  ->  # L #
-. # .      . # .
-```
+| **From** | | **To** | **Reason** |
+| --- | --- | --- | --- |
+| `...`<br>`.4.`<br>`...` | &rightarrow; | `.L.`<br>`L4L`<br>`.L.` | If a clue cell has a `4`, each orthogonal neighbor must have a light. |
+| `.#.`<br>`.3.`<br>`...` | &rightarrow; | `.#.`<br>`L3L`<br>`.L.` | More generally, for a clue `n`, if it has exactly `n` open neighbors, all of those neighbors must have lights. |
+| `...`<br>`.0.`<br>`...` | &rightarrow; | `.x.`<br>`x0x`<br>`.x.` | If a clue cell has `0`, none of its orthogonal neighbors may contain a light. |
+| `...`<br>`.3.`<br>`...` | &rightarrow; | `x.x`<br>`.3.`<br>`x.x` | A light placed diagonally from a `3` would block two required neighbors, so diagonal cells are disallowed. |
+| `.#.`<br>`#.#`<br>`.#.` | &rightarrow; | `.#.`<br>`#L#`<br>`.#.` | A single isolated white cell (its own visibility component) must contain a light. |
 
 ### Algorithm
 
-We use above constraints/known grid patterns to place all lights that must be placed. We then make a guess, and loop. If at any point we discover that the puzzle becomes unsatisfiable, we prune the search tree and backtrack.
+Briefly: we use above constraints/known grid patterns to place all lights that must be placed. We then make a guess, and loop. If at any point we discover that the puzzle becomes unsatisfiable, we prune the search tree and backtrack.
 
-### Guessing
+In more detail, this means that we:
 
-Guessing is inevitable in Akari. If I (the human) play the game, then often when guessing I try placing a light next to an unsatisfied clue cell. The algorithm used a similar way of guessing.
+1. Place all lights we know must be placed, based on above rules/constraints/grid patterns. While placing lights, also mark cells as "don't place" if we know they cannot have a light.
+2. Once we have no more "knowns", either the puzzle is solved, or we must make a guess: place a light at a clue cell that isn't solved.
+3. A guess is made, so we have more information! Loop back to placing all knowns, and verifying if the puzzle is solved.
+4. If we see that the puzzle is unsolvable, and we've made at least 1 guess, then our guess is wrong. We undo the guess, explicitly mark it as "don't place", and guess a different unsatisfied clue cell. Repeat again for this "guess branch".
+5. If we have exhausted all possible guesses, and none of them work, then the initial puzzle state is unsolvable.
 
 ### Data Structures
 
-Before solving, we need to precompute:
-
-- for each empty cell: which other cells it sees
-- for each empty cell: a list of adjacent clue cells and their neighboring cells
-
 During the solve, we need to keep track of:
 
-- the guessing actions, and previous states (for backtracking)
-- location of lit cells (lights can't be placed there)
-- location of cells where lights aren't allowed
-- for clues, how many more lights they need
-
-To store all of this, let's use the following:
-
-- a "grid" type that stores the grid dimension and it's contents
-- an array for storing the grid contents, with corresponding utility function to get the index given a row and column.
-- a byte packed representation for a single cell (more on this later)
-
-- types for "position", "dimension", and a "position-delta" - tuples of 2 numbers.
+- the puzzle state: all the cells and their states (see [below](#cells))
+- the history: which cell we changed, and the previous puzzle state, for each guess made
 
 ### Cells
 
@@ -125,4 +82,5 @@ Cells can have the following states:
 9. Clue, count 3
 10. Clue, count 4
 
-Since there's 10 states that can be on/off, a cell state can fit (easily) within a u8.
+Since there's 10 states, a cell state can fit (easily) within a Rust `u8`.
+Alternatively, we can use `enum Cell` for ease of use.
