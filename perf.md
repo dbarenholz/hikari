@@ -31,22 +31,11 @@ Puzzle::solve/grid 361    time: [3.7624 µs 3.8027 µs 3.8406 µs]
 
 Storing the cells as a boxed slice (`cells : Box<[u8]>`) in stead of `Vec<Vec<Cell>>`. Touches many parts of the code.
 
-
 ```raw
-Puzzle::from_str/grid 128 time: 
-Puzzle::from_str/grid 361 time: 
-Puzzle::solve/grid 128    time: 
-Puzzle::solve/grid 361    time: 
+Puzzle::from_str/grid 128 time: [16.912 µs 16.921 µs 16.932 µs]
+Puzzle::from_str/grid 361 time: [168.97 µs 169.11 µs 169.25 µs]
+Puzzle::solve/grid 128    time: [13.723 µs 13.739 µs 13.764 µs]
+Puzzle::solve/grid 361    time: [126.79 µs 126.90 µs 127.08 µs]
 ```
 
-## No precompute + boxed slice
-
-Combination of above two changes.
-
-```raw
-Puzzle::from_str/grid 128 time: 
-Puzzle::from_str/grid 361 time: 
-Puzzle::solve/grid 128    time: 
-Puzzle::solve/grid 361    time: 
-```
-
+**Basically the same as baseline -- using `struct Cell` is comfy and no speedloss over not using it.**
