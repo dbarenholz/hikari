@@ -14,7 +14,7 @@ pub struct Puzzle {
     pub(crate) height: usize,
     /// The cells of the puzzle grid, stored in row-major order.
     pub(crate) cells: Vec<Cell>, // mut
-    /// A history of guesses: idx_changed, cells before change. Used for undoing guesses.
+    /// A history of guesses: the index changed, and state of cells before change. Used for undoing guesses.
     pub(crate) history: Vec<(usize, Vec<Cell>)>, // mut
 }
 
@@ -28,11 +28,9 @@ impl FromStr for Puzzle {
             return err("empty puzzle");
         }
 
-        let width = s
-            .lines()
-            .next()
-            .map(|line| line.chars().filter(|c| !c.is_whitespace()).count())
-            .unwrap_or(0);
+        let width = s.lines().next().map_or(0, |line| {
+            line.chars().filter(|c| !c.is_whitespace()).count()
+        });
         let height = s.lines().count();
         let mut cells = Vec::with_capacity(width * height);
 
@@ -43,7 +41,7 @@ impl FromStr for Puzzle {
                     Ok(cell) => cell,
 
                     Err(e) => {
-                        return err(format!("at ({}, {}): {}", row_no, col_no, e).as_str());
+                        return err(format!("at ({row_no},{col_no}): {e}").as_str());
                     }
                 };
                 cells.push(cell);
@@ -52,14 +50,13 @@ impl FromStr for Puzzle {
 
             if row_len != width {
                 return err(format!(
-                    "inconsistent row length at line {}: expected {}, got {}",
-                    row_no, width, row_len
+                    "inconsistent row length at line {row_no}: expected {width}, got {row_len}"
                 )
                 .as_str());
             }
         }
 
-        Ok(Puzzle {
+        Ok(Self {
             width,
             height,
             cells,
@@ -82,39 +79,43 @@ impl fmt::Display for Puzzle {
 
         let inner_width = self.width * 4 - 1;
 
-        writeln!(f, "{}{}{}", tl, outer_h.to_string().repeat(inner_width), tr)?;
+        writeln!(f, "{tl}{}{tr}", outer_h.to_string().repeat(inner_width))?;
 
         for row in 0..self.height {
-            write!(f, "{}", outer_v)?;
+            write!(f, "{outer_v}")?;
             for col in 0..self.width {
                 if col > 0 {
-                    write!(f, "{}", inner_v)?;
+                    write!(f, "{inner_v}")?;
                 }
                 write!(f, " {} ", self.at(self.to_1d_idx(col, row)))?;
             }
-            writeln!(f, "{}", outer_v)?;
+            writeln!(f, "{outer_v}")?;
 
             if row + 1 < self.height {
-                write!(f, "{}", outer_v)?;
+                write!(f, "{outer_v}")?;
                 for x in 0..self.width {
                     if x > 0 {
-                        write!(f, "{}", inner_x)?;
+                        write!(f, "{inner_x}")?;
                     }
                     write!(f, "{}", inner_h.to_string().repeat(3))?;
                 }
-                writeln!(f, "{}", outer_v)?;
+                writeln!(f, "{outer_v}")?;
             }
         }
 
-        write!(f, "{}{}{}", bl, outer_h.to_string().repeat(inner_width), br)
+        write!(f, "{bl}{}{br}", outer_h.to_string().repeat(inner_width))
     }
 }
 
 impl Puzzle {
     /// Reads a puzzle from a file at the given path.
+    ///
+    /// # Errors
+    ///
+    /// Will return an error if `std::fs::read_to_string` fails, or if the file contents cannot be parsed.
     pub fn from_file(path: &str) -> Result<Self, String> {
         let contents = std::fs::read_to_string(path)
-            .map_err(|e| format!("Error reading puzzle from file {}: {}", path, e))?;
+            .map_err(|e| format!("Error reading puzzle from file {path}: {e}"))?;
         Self::from_str(&contents)
     }
 
@@ -162,10 +163,17 @@ impl Puzzle {
         let mut sees = Vec::new();
         let (row, col) = Self::to_2d_idx(self, vec_idx);
 
+        let wall_like = |cell: &Cell| {
+            matches!(
+                cell,
+                Cell::Wall | Cell::Clue0 | Cell::Clue1 | Cell::Clue2 | Cell::Clue3 | Cell::Clue4
+            )
+        };
+
         // up
         for r in (0..row).rev() {
             let vec_idx = r * self.width + col;
-            if self.cells[vec_idx] != Cell::Empty {
+            if wall_like(&self.cells[vec_idx]) {
                 break;
             }
             sees.push(vec_idx);
@@ -174,7 +182,7 @@ impl Puzzle {
         // down
         for r in row + 1..self.height {
             let vec_idx = r * self.width + col;
-            if self.cells[vec_idx] != Cell::Empty {
+            if wall_like(&self.cells[vec_idx]) {
                 break;
             }
             sees.push(vec_idx);
@@ -183,7 +191,7 @@ impl Puzzle {
         // left
         for c in (0..col).rev() {
             let vec_idx = row * self.width + c;
-            if self.cells[vec_idx] != Cell::Empty {
+            if wall_like(&self.cells[vec_idx]) {
                 break;
             }
             sees.push(vec_idx);
@@ -192,7 +200,7 @@ impl Puzzle {
         // right
         for c in col + 1..self.width {
             let vec_idx = row * self.width + c;
-            if self.cells[vec_idx] != Cell::Empty {
+            if wall_like(&self.cells[vec_idx]) {
                 break;
             }
             sees.push(vec_idx);
@@ -202,24 +210,24 @@ impl Puzzle {
     }
 
     /// Convert a 2D index to a linear 1D index.
-    fn to_1d_idx(&self, col: usize, row: usize) -> usize {
+    const fn to_1d_idx(&self, col: usize, row: usize) -> usize {
         row * self.width + col
     }
 
     /// Convert a linear 1D index to a 2D index.
-    fn to_2d_idx(&self, vec_idx: usize) -> (usize, usize) {
+    const fn to_2d_idx(&self, vec_idx: usize) -> (usize, usize) {
         (vec_idx / self.width, vec_idx % self.width)
     }
 
-    /// Tries to mark cells as DontPlace.
+    /// Tries to mark cells as `DontPlace`.
     ///
-    /// Valid cell types to mark DontPlace are:
-    /// - Empty => should make changes.
-    /// - DontPlace or Lit => should not make changes.
+    /// Valid cell types to mark `DontPlace` are:
+    /// - `Empty` => should make changes.
+    /// - `DontPlace` or `Lit` => should not make changes.
     ///
-    /// returns Err(idx, msg) for first cell at idx that cannot be marked DontPlace
-    /// returns Ok(true) if at least one cell was changed
-    /// returns Ok(false) if no cells were changed
+    /// returns `Err(idx, msg)` for first cell at idx that cannot be marked `DontPlace`
+    /// returns `Ok(true)` if at least one cell was changed
+    /// returns `Ok(false)` if no cells were changed
     fn try_mark_dont_place<'a>(
         &mut self,
         vec_idxs: impl Iterator<Item = &'a usize>,
@@ -291,8 +299,7 @@ impl Puzzle {
             match cell {
                 Cell::Empty => {
                     // mark everything that the cell sees as Lit
-                    // TODO: can I avoid clone here?
-                    for seen_idx in seen.clone().iter() {
+                    for seen_idx in &seen.clone() {
                         let cell = self.at(*seen_idx);
 
                         match cell {
@@ -302,13 +309,13 @@ impl Puzzle {
                                 // changes = true;
                             }
                             _ => {
-                                let (light_row, light_col) = self.to_2d_idx(*vec_idx);
-                                let (seen_row, seen_col) = self.to_2d_idx(*seen_idx);
                                 return Err((
                                     *vec_idx,
                                     format!(
-                                        "marking cell ({}, {}) as Light causes error at ({}, {})={:?}: cell cannot be marked as Lit",
-                                        light_row, light_col, seen_row, seen_col, cell
+                                        "marking cell {:?} as Light causes error at {:?}={:?}: cell cannot be marked as Lit",
+                                        self.to_2d_idx(*vec_idx),
+                                        self.to_2d_idx(*seen_idx),
+                                        cell,
                                     ),
                                 ));
                             }
@@ -329,13 +336,14 @@ impl Puzzle {
                                     // changes = true;
                                 }
                                 Err(err) => {
-                                    let (light_row, light_col) = self.to_2d_idx(*vec_idx);
-                                    let (clue_row, clue_col) = self.to_2d_idx(*clue_idx);
                                     return Err((
                                         *vec_idx,
                                         format!(
-                                            "marking cell ({}, {}) as Light causes error when decrementing clue at ({}, {})={:?}: {}",
-                                            light_row, light_col, clue_row, clue_col, cell, err
+                                            "marking cell {:?} as Light causes error when decrementing clue at {:?}={:?}: {}",
+                                            self.to_2d_idx(*vec_idx),
+                                            self.to_2d_idx(*clue_idx),
+                                            cell,
+                                            err
                                         ),
                                     ));
                                 }
@@ -348,12 +356,12 @@ impl Puzzle {
                     // do nothing, but don't error
                 }
                 _ => {
-                    let (row, col) = self.to_2d_idx(*vec_idx);
                     return Err((
                         *vec_idx,
                         format!(
-                            "cell ({}, {})={:?} cannot be marked as Light",
-                            row, col, cell
+                            "cell {:?}={:?} cannot be marked as Light",
+                            self.to_2d_idx(*vec_idx),
+                            cell
                         ),
                     ));
                 }
@@ -369,7 +377,7 @@ impl Puzzle {
         let empty_orthos = orthos
             .iter()
             .filter(|&&idx| matches!(self.at(idx), Cell::Empty | Cell::DontPlace))
-            .cloned() // TODO: can I avoid this clone?
+            .copied()
             .collect::<Vec<_>>();
 
         match self.try_mark_dont_place(empty_orthos.iter()) {
@@ -405,7 +413,7 @@ impl Puzzle {
         let empty_orthos = orthos
             .iter()
             .filter(|&&idx| matches!(self.at(idx), Cell::Empty))
-            .cloned() // TODO: can I avoid this clone?
+            .copied()
             .collect::<Vec<_>>();
 
         // More than n empty orthos, we don't know anything
@@ -437,7 +445,7 @@ impl Puzzle {
 
         let cannot_see_empty = seen.iter().all(|idx| self.at(*idx) != Cell::Empty);
         if cannot_see_empty {
-            match self.try_mark_light([vec_idx].iter()) {
+            match self.try_mark_light(std::iter::once(&vec_idx)) {
                 Ok(res) => return Ok(res),
                 Err(err) => return Err(err),
             }
@@ -473,7 +481,7 @@ impl Puzzle {
 
         if seen_empties.len() == 1 {
             let the_idx = *seen_empties[0];
-            match self.try_mark_light([the_idx].iter()) {
+            match self.try_mark_light(std::iter::once(&the_idx)) {
                 Ok(res) => return Ok(res),
                 Err(err) => return Err(err),
             }
@@ -603,7 +611,7 @@ impl Puzzle {
         // store the guess
         self.history.push((vec_idx, self.cells.clone()));
         // then do the guess
-        match self.try_mark_light([vec_idx].iter()) {
+        match self.try_mark_light(std::iter::once(&vec_idx)) {
             Err((err_idx, msg)) => Err((
                 vec_idx,
                 format!(
@@ -681,7 +689,7 @@ impl Puzzle {
         all_cells_ok && no_lights_see_each_other
     }
 
-    fn fixed_clue_nos(&self, original: Puzzle) -> Self {
+    fn fixed_clue_nos(&self, original: &Self) -> Self {
         let mut new_cells = self.cells.clone();
 
         for (idx, cell) in self.cells.iter().enumerate() {
@@ -693,7 +701,7 @@ impl Puzzle {
             }
         }
 
-        Puzzle {
+        Self {
             width: self.width,
             height: self.height,
             cells: new_cells,
@@ -701,7 +709,12 @@ impl Puzzle {
         }
     }
 
-    pub fn solve(&mut self) -> Result<Puzzle, String> {
+    /// Solves the akari puzzle.
+    ///
+    /// # Errors
+    ///
+    /// Will return an error if the puzzle is not solvable, with a brief explanation of why.
+    pub fn solve(&mut self) -> Result<Self, String> {
         // Keep a copy so we can put original clue numbers back
         let copy = self.clone();
 
@@ -723,24 +736,18 @@ impl Puzzle {
                     // );
                     if self.history.is_empty() {
                         return Err(format!(
-                            "No guesses made, but error while solving knowns: {}",
-                            msg
+                            "No guesses made, but error while solving knowns: {msg}"
                         ));
                     }
 
-                    match self.undo_guess() {
-                        true => {
-                            // total_wrong_guesses += 1;
-                            // eprintln!("have undone previous guess: {}.\n{}", msg, self);
-                            continue;
-                        }
-                        false => {
-                            return Err(format!(
-                                "Error while solving knowns after guess, no history -- puzzle unsolvable: {}.\n{}",
-                                msg, self
-                            ));
-                        }
+                    if self.undo_guess() {
+                        // total_wrong_guesses += 1;
+                        // eprintln!("have undone previous guess: {}.\n{}", msg, self);
+                        continue;
                     }
+                    return Err(format!(
+                        "Error while solving knowns, no history -- puzzle unsolvable: {msg}.\n{self}",
+                    ));
                 }
             } // solve_knowns
 
@@ -749,69 +756,36 @@ impl Puzzle {
                 //     "Puzzle solved in {} guesses ({} wrong guesses).\n{}",
                 //     total_guesses, total_wrong_guesses, self
                 // );
-                return Ok(self.fixed_clue_nos(copy));
+                return Ok(self.fixed_clue_nos(&copy));
             } // is_solved
 
             let mut guess_ok = false;
             for candidate in self.get_guess_candidates() {
-                // total_guesses += 1;
-                // make a guess
-                match self.make_guess(candidate) {
-                    // Guess not allowed, so try next guess candidate.
-                    Err((err_idx, msg)) => match self.undo_guess() {
-                        true => {
-                            // total_wrong_guesses += 1;
-                            // eprintln!(
-                            //     "Guess at {:?} failed due to {:?}={:?}, could undo: {}.\n{}",
-                            //     self.from_vec_idx(candidate),
-                            //     self.from_vec_idx(err_idx),
-                            //     self.at(err_idx),
-                            //     msg,
-                            //     self
-                            // );
-                        }
-                        false => {
-                            return Err(format!(
-                                "Guess at {:?} failed due to {:?}={:?}, no history -- puzzle unsolvable: {}.\n{}",
-                                self.to_2d_idx(candidate),
-                                self.to_2d_idx(err_idx),
-                                self.at(err_idx),
-                                msg,
-                                self
-                            ));
-                        }
-                    },
-                    // Guess allowed, continue solving
-                    Ok(_) => {
-                        guess_ok = true;
-                        // eprintln!(
-                        //     "Guess {}: guessed {:?}==Light\n{}",
-                        //     total_guesses,
-                        //     self.from_vec_idx(candidate),
-                        //     self
-                        // );
-                        break;
+                if let Err((err_idx, msg)) = self.make_guess(candidate) {
+                    if !self.undo_guess() {
+                        return Err(format!(
+                            "Guessing cell {:?} as Light causes error due to {:?}={:?}, no history to undo -- puzzle unsolvable: {msg}.\n{self}",
+                            self.to_2d_idx(candidate),
+                            self.to_2d_idx(err_idx),
+                            self.at(err_idx),
+                        ));
                     }
+                } else {
+                    guess_ok = true;
+                    // eprintln!(
+                    //     "Guess {}: guessed {:?}==Light\n{}",
+                    //     total_guesses,
+                    //     self.from_vec_idx(candidate),
+                    //     self
+                    // );
+                    break;
                 }
             } // guess fst candidate
 
-            if !guess_ok {
-                match self.undo_guess() {
-                    true => {
-                        // total_wrong_guesses += 1;
-                        // eprintln!(
-                        //     "No valid guesses in current branch, backtracked; wrong guesses so far: {}.\n{}",
-                        //     total_wrong_guesses, self
-                        // );
-                        continue;
-                    }
-                    false => {
-                        return Err(format!(
-                            "No valid guesses and no history to backtrack. Puzzle cannot be solved. Current state: \n{}",
-                            self
-                        ));
-                    }
-                }
+            if !guess_ok && !self.undo_guess() {
+                return Err(format!(
+                    "No valid guesses and no history to backtrack. Puzzle cannot be solved. Current state: \n{self}"
+                ));
             }
         }
     }
@@ -948,7 +922,7 @@ mod tests {
         // 0  1  2  3
         // 4  5  6  7
         // 8  9 10 11
-        
+
         // 0 sees 1 and 4
         assert_set_eq(puzzle.sees_to(0), vec![1, 4]);
 

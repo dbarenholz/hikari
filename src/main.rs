@@ -8,11 +8,10 @@ fn main() {
 
     match puzzle.solve() {
         Ok(solution) => {
-            // println!("Solution found:");
-            println!("{}", solution);
+            println!("{solution}");
         }
         Err(err) => {
-            println!("No solution found: {}", err);
+            println!("No solution found: {err}");
         }
     }
 }

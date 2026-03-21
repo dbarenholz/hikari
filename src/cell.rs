@@ -1,7 +1,7 @@
 use std::fmt::{self};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub(crate) enum Cell {
+pub enum Cell {
     Empty,
     Light,
     Lit,
@@ -28,16 +28,16 @@ impl fmt::Display for Cell {
         let reset = "\x1b[0m";
 
         match self {
-            Cell::Empty => write!(f, "{gray}.{reset}"),
-            Cell::Wall => write!(f, "#"),
-            Cell::Light => write!(f, "{green}L{reset}"),
-            Cell::Lit => write!(f, "{yellow}*{reset}"),
-            Cell::DontPlace => write!(f, "{red}x{reset}"),
-            Cell::Clue0 => write!(f, "{cyan}0{reset}"),
-            Cell::Clue1 => write!(f, "{cyan}1{reset}"),
-            Cell::Clue2 => write!(f, "{cyan}2{reset}"),
-            Cell::Clue3 => write!(f, "{cyan}3{reset}"),
-            Cell::Clue4 => write!(f, "{cyan}4{reset}"),
+            Self::Empty => write!(f, "{gray}.{reset}"),
+            Self::Wall => write!(f, "#"),
+            Self::Light => write!(f, "{green}L{reset}"),
+            Self::Lit => write!(f, "{yellow}*{reset}"),
+            Self::DontPlace => write!(f, "{red}x{reset}"),
+            Self::Clue0 => write!(f, "{cyan}0{reset}"),
+            Self::Clue1 => write!(f, "{cyan}1{reset}"),
+            Self::Clue2 => write!(f, "{cyan}2{reset}"),
+            Self::Clue3 => write!(f, "{cyan}3{reset}"),
+            Self::Clue4 => write!(f, "{cyan}4{reset}"),
         }
     }
 }
@@ -47,42 +47,41 @@ impl TryFrom<char> for Cell {
 
     fn try_from(c: char) -> Result<Self, Self::Error> {
         match c {
-            '.' => Ok(Cell::Empty),
-            '#' => Ok(Cell::Wall),
-            'L' => Ok(Cell::Light),
-            '*' => Ok(Cell::Lit),
-            'x' => Ok(Cell::DontPlace),
-            '0' => Ok(Cell::Clue0),
-            '1' => Ok(Cell::Clue1),
-            '2' => Ok(Cell::Clue2),
-            '3' => Ok(Cell::Clue3),
-            '4' => Ok(Cell::Clue4),
-            _ => Err(format!("Invalid cell character: '{}'", c)),
+            '.' => Ok(Self::Empty),
+            '#' => Ok(Self::Wall),
+            'L' => Ok(Self::Light),
+            '*' => Ok(Self::Lit),
+            'x' => Ok(Self::DontPlace),
+            '0' => Ok(Self::Clue0),
+            '1' => Ok(Self::Clue1),
+            '2' => Ok(Self::Clue2),
+            '3' => Ok(Self::Clue3),
+            '4' => Ok(Self::Clue4),
+            _ => Err(format!("Invalid cell character: '{c}'")),
         }
     }
 }
 
 impl Cell {
-    pub(crate) fn clue_value(&self) -> Option<usize> {
+    pub const fn clue_value(self) -> Option<usize> {
         match self {
-            Cell::Clue0 => Some(0),
-            Cell::Clue1 => Some(1),
-            Cell::Clue2 => Some(2),
-            Cell::Clue3 => Some(3),
-            Cell::Clue4 => Some(4),
+            Self::Clue0 => Some(0),
+            Self::Clue1 => Some(1),
+            Self::Clue2 => Some(2),
+            Self::Clue3 => Some(3),
+            Self::Clue4 => Some(4),
             _ => None,
         }
     }
 
-    pub(crate) fn decrement(&self) -> Result<Cell, String> {
+    pub fn decrement(self) -> Result<Self, String> {
         match self {
-            Cell::Clue1 => Ok(Cell::Clue0),
-            Cell::Clue2 => Ok(Cell::Clue1),
-            Cell::Clue3 => Ok(Cell::Clue2),
-            Cell::Clue4 => Ok(Cell::Clue3),
+            Self::Clue1 => Ok(Self::Clue0),
+            Self::Clue2 => Ok(Self::Clue1),
+            Self::Clue3 => Ok(Self::Clue2),
+            Self::Clue4 => Ok(Self::Clue3),
             _ => Err(format!(
-                "Cannot decrement cell {:?} because it is not a clue cell with value > 0",
-                self
+                "Cannot decrement cell {self:?} because it is not a clue cell with value > 0"
             )),
         }
     }
