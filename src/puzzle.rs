@@ -97,7 +97,7 @@ impl fmt::Display for Puzzle {
                 if col > 0 {
                     write!(f, "{}", inner_v)?;
                 }
-                write!(f, " {} ", self.at(self.to_vec_idx(col, row)))?;
+                write!(f, " {} ", self.at(self.to_1d_idx(col, row)))?;
             }
             writeln!(f, "{}", outer_v)?;
 
@@ -118,11 +118,18 @@ impl fmt::Display for Puzzle {
 }
 
 impl Puzzle {
+    /// Reads a puzzle from a file at the given path.
+    pub fn from_file(path: &str) -> Result<Self, String> {
+        let contents = std::fs::read_to_string(path)
+            .map_err(|e| format!("Error reading puzzle from file {}: {}", path, e))?;
+        Self::from_str(&contents)
+    }
+
     /// Precomputes two sets of data we want to use during solving:
     /// 1) For each empty cell, the set of cells it can see by shooting a ray orthogonally until a non-empty cell is hit.
     /// 2) For each cell, the set of its orthogonal in-bounds neighbours (regardless of cell type).
     fn precompute(
-        cells: &Vec<Cell>,
+        cells: &[Cell],
         width: usize,
         height: usize,
     ) -> (Vec<Option<Vec<usize>>>, Vec<Vec<usize>>) {
@@ -136,7 +143,7 @@ impl Puzzle {
 
             match cell {
                 Cell::Empty => {
-                    let sees = Self::sees_to(&cells, width, height, vec_idx);
+                    let sees = Self::sees_to(cells, width, height, vec_idx);
                     rays.insert(vec_idx, Some(sees));
                 }
                 _ => {
@@ -232,12 +239,12 @@ impl Puzzle {
     }
 
     /// Convert a 2D index to a linear 1D index.
-    fn to_vec_idx(&self, col: usize, row: usize) -> usize {
+    fn to_1d_idx(&self, col: usize, row: usize) -> usize {
         row * self.width + col
     }
 
     /// Convert a linear 1D index to a 2D index.
-    fn from_vec_idx(&self, vec_idx: usize) -> (usize, usize) {
+    fn to_2d_idx(&self, vec_idx: usize) -> (usize, usize) {
         (vec_idx / self.width, vec_idx % self.width)
     }
 
@@ -270,7 +277,7 @@ impl Puzzle {
                         *vec_idx,
                         format!(
                             "Cell {:?}={:?} cannot be marked as DontPlace",
-                            self.from_vec_idx(*vec_idx),
+                            self.to_2d_idx(*vec_idx),
                             cell
                         ),
                     ));
@@ -316,7 +323,7 @@ impl Puzzle {
                     *vec_idx,
                     format!(
                         "cell {:?} cannot be marked as Light: it sees another light",
-                        self.from_vec_idx(*vec_idx),
+                        self.to_2d_idx(*vec_idx),
                     ),
                 ));
             }
@@ -336,8 +343,8 @@ impl Puzzle {
                                 // changes = true;
                             }
                             _ => {
-                                let (light_row, light_col) = self.from_vec_idx(*vec_idx);
-                                let (seen_row, seen_col) = self.from_vec_idx(*seen_idx);
+                                let (light_row, light_col) = self.to_2d_idx(*vec_idx);
+                                let (seen_row, seen_col) = self.to_2d_idx(*seen_idx);
                                 return Err((
                                     *vec_idx,
                                     format!(
@@ -363,8 +370,8 @@ impl Puzzle {
                                     // changes = true;
                                 }
                                 Err(err) => {
-                                    let (light_row, light_col) = self.from_vec_idx(*vec_idx);
-                                    let (clue_row, clue_col) = self.from_vec_idx(*clue_idx);
+                                    let (light_row, light_col) = self.to_2d_idx(*vec_idx);
+                                    let (clue_row, clue_col) = self.to_2d_idx(*clue_idx);
                                     return Err((
                                         *vec_idx,
                                         format!(
@@ -382,7 +389,7 @@ impl Puzzle {
                     // do nothing, but don't error
                 }
                 _ => {
-                    let (row, col) = self.from_vec_idx(*vec_idx);
+                    let (row, col) = self.to_2d_idx(*vec_idx);
                     return Err((
                         *vec_idx,
                         format!(
@@ -416,7 +423,7 @@ impl Puzzle {
         let mut changes = false;
         // first the generic one
         match self.handle_clue_eq_neighs(vec_idx, 3) {
-            Ok(res) => changes = changes | res,
+            Ok(res) => changes |= res,
             Err(err) => return Err(err),
         }
 
@@ -426,7 +433,7 @@ impl Puzzle {
             .filter(|i| matches!(self.at(*i), Cell::Empty | Cell::DontPlace))
             .collect::<Vec<_>>();
         match self.try_mark_dont_place(diags.iter()) {
-            Ok(res) => changes = changes | res,
+            Ok(res) => changes |= res,
             Err(err) => return Err(err),
         }
 
@@ -452,7 +459,7 @@ impl Puzzle {
                 vec_idx,
                 format!(
                     "clue cell {:?} has value {}, but only {} empty orthogonal neighbours",
-                    self.from_vec_idx(vec_idx),
+                    self.to_2d_idx(vec_idx),
                     n,
                     empty_orthos.len()
                 ),
@@ -503,7 +510,7 @@ impl Puzzle {
                 vec_idx,
                 format!(
                     "cell {:?}=DontPlace cannot be lit: no visible Light and no visible Empty",
-                    self.from_vec_idx(vec_idx)
+                    self.to_2d_idx(vec_idx)
                 ),
             ));
         }
@@ -530,7 +537,7 @@ impl Puzzle {
                 // A clue 0 cell means that its orthogonal neighbours cannot be lights.
                 Cell::Clue0 => match self.handle_clue0(vec_idx) {
                     Ok(res) => {
-                        changed = changed | res;
+                        changed |= res;
                         // cell_changes = cell_changes | res;
                     }
                     Err(err) => return Err(err),
@@ -538,7 +545,7 @@ impl Puzzle {
 
                 Cell::Clue3 => match self.handle_clue3(vec_idx) {
                     Ok(res) => {
-                        changed = changed | res;
+                        changed |= res;
                         // cell_changes = cell_changes | res;
                     }
                     Err(err) => return Err(err),
@@ -550,7 +557,7 @@ impl Puzzle {
                         .expect("cell is guaranteed to be a clue cell with value > 0");
                     match self.handle_clue_eq_neighs(vec_idx, n) {
                         Ok(res) => {
-                            changed = changed | res;
+                            changed |= res;
                             // cell_changes = cell_changes | res;
                         }
                         Err(err) => return Err(err),
@@ -559,7 +566,7 @@ impl Puzzle {
 
                 Cell::DontPlace => match self.handle_dont_place(vec_idx) {
                     Ok(res) => {
-                        changed = changed | res;
+                        changed |= res;
                         // cell_changes = cell_changes | res;
                     }
                     Err(err) => return Err(err),
@@ -567,7 +574,7 @@ impl Puzzle {
 
                 Cell::Empty => match self.handle_empty(vec_idx) {
                     Ok(res) => {
-                        changed = changed | res;
+                        changed |= res;
                         // cell_changes = cell_changes | res;
                     }
                     Err(err) => return Err(err),
@@ -647,8 +654,8 @@ impl Puzzle {
                 vec_idx,
                 format!(
                     "guessing cell {:?} as Light causes error due to {:?}=={:?}: {}",
-                    self.from_vec_idx(vec_idx),
-                    self.from_vec_idx(err_idx),
+                    self.to_2d_idx(vec_idx),
+                    self.to_2d_idx(err_idx),
                     self.at(err_idx),
                     msg
                 ),
@@ -815,8 +822,8 @@ impl Puzzle {
                         false => {
                             return Err(format!(
                                 "Guess at {:?} failed due to {:?}={:?}, no history -- puzzle unsolvable: {}.\n{}",
-                                self.from_vec_idx(candidate),
-                                self.from_vec_idx(err_idx),
+                                self.to_2d_idx(candidate),
+                                self.to_2d_idx(err_idx),
                                 self.at(err_idx),
                                 msg,
                                 self
@@ -864,7 +871,7 @@ mod tests {
     use super::*;
 
     fn assert_idx_is(x: usize, y: usize, cell: &Cell, puzzle: &Puzzle) {
-        let vec_idx = Puzzle::to_vec_idx(puzzle, x, y);
+        let vec_idx = Puzzle::to_1d_idx(puzzle, x, y);
         assert_eq!(
             puzzle.at(vec_idx),
             *cell,
